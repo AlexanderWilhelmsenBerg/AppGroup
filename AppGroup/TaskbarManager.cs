@@ -15,55 +15,6 @@ namespace AppGroup
         private static string? _cachedTaskbarPath;
         private static string? _cachedExePath;
 
-        public static async Task<bool> IsShortcutPinnedToTaskbar(string stableGroupId)
-        {
-            return await IsShortcutPinnedToTaskbar(stableGroupId, null);
-        }
-
-        public static async Task<bool> IsShortcutPinnedToTaskbar(string stableGroupId, string? legacyGroupName)
-        {
-            return await Task.Run(() =>
-            {
-                try
-                {
-                    string taskbarPath = GetTaskbarPath();
-                    if (!Directory.Exists(taskbarPath))
-                    {
-                        return false;
-                    }
-
-                    WshShell shell = new();
-                    foreach (string shortcutFile in Directory.EnumerateFiles(taskbarPath, "*.lnk"))
-                    {
-                        IWshShortcut? shortcut = null;
-                        try
-                        {
-                            shortcut = (IWshShortcut)shell.CreateShortcut(shortcutFile);
-                            if (ShortcutMatches(shortcut, stableGroupId, legacyGroupName))
-                            {
-                                return true;
-                            }
-                        }
-                        catch
-                        {
-                        }
-                        finally
-                        {
-                            if (shortcut is not null)
-                            {
-                                Marshal.ReleaseComObject(shortcut);
-                            }
-                        }
-                    }
-                    return false;
-                }
-                catch
-                {
-                    return false;
-                }
-            });
-        }
-
         public static async Task UpdateTaskbarShortcutIcon(string stableGroupId, string iconPath)
         {
             await UpdateTaskbarShortcutIcon(stableGroupId, null, null, iconPath);
@@ -94,13 +45,13 @@ namespace AppGroup
                         {
                             shortcut = (IWshShortcut)shell.CreateShortcut(shortcutFile);
                             if (!string.Equals(shortcut.TargetPath, executablePath, StringComparison.OrdinalIgnoreCase) ||
-                                !ShortcutMatches(shortcut, stableGroupId, legacyGroupName))
+                                !GroupActivation.MatchesPin(shortcut.Arguments, stableGroupId, legacyGroupName))
                             {
                                 continue;
                             }
 
                             shortcut.Arguments = JsonConfigHelper.BuildGroupActivationArguments(stableGroupId);
-                            shortcut.Description = $"{stableGroupId} - AppGroup Shortcut";
+                            if (displayName != null) shortcut.Description = $"{displayName} - AppGroup Shortcut";
                             shortcut.IconLocation = iconPath;
                             shortcut.Save();
                             TryRefreshTaskbarWithoutRestartAsync();
@@ -212,18 +163,6 @@ namespace AppGroup
                     Semaphore.Release();
                 }
             });
-        }
-
-        private static bool ShortcutMatches(IWshShortcut shortcut, string stableGroupId, string? legacyGroupName)
-        {
-            if (!string.Equals(shortcut.TargetPath, GetExecutablePath(), StringComparison.OrdinalIgnoreCase))
-                return false;
-            string arguments = shortcut.Arguments ?? "";
-            if (!arguments.StartsWith("--group", StringComparison.OrdinalIgnoreCase))
-                return !string.IsNullOrWhiteSpace(legacyGroupName) &&
-                    string.Equals(arguments.Trim().Trim('"'), legacyGroupName, StringComparison.OrdinalIgnoreCase);
-            return string.Equals(GroupActivation.ShortcutId(new System.Text.Json.Nodes.JsonObject(), arguments),
-                stableGroupId, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string GetTaskbarPath()

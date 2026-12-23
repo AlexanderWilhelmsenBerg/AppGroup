@@ -1108,8 +1108,8 @@ namespace AppGroup {
                 }
 
                 // Now copy the generated icon to the proper location for the group
-                string uniqueFolderPath = Path.Combine(JsonConfigHelper.GetGroupFolderPath(groupName),
-                    "Assets", Guid.NewGuid().ToString("N"));
+                string uniqueFolderPath = Path.Combine(GroupAssets.AssetFolder(AppPaths.BaseDataPath, groupName),
+                    Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(uniqueFolderPath);
 
                 string iconBaseName = gridSize == 3 ? "group_grid3" : "group_grid";

@@ -1,5 +1,7 @@
 ﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
+using System.IO;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -44,7 +46,6 @@ namespace AppGroup {
                 // Show progress dialog
                 var progressTask = progressDialog.ShowAsync();
 
-                // Paths
                 await Task.Run(() => GroupArchive.Export(JsonConfigHelper.Store, backupFile.Path, AppPaths.BaseDataPath));
                 progressDialog.Hide();
 
@@ -73,20 +74,26 @@ namespace AppGroup {
             StorageFile backupFile = await filePicker.PickSingleFileAsync();
             if (backupFile == null) return;
 
-            // Show progress dialog
             try {
                 using var archive = new GroupArchive(backupFile.Path);
-                var previews = AppGroupConfigSchema.EnumerateGroups(archive.Root).Select(pair => {
-                    var group = pair.Value;
+                var previews = new List<BackupGroupPreviewItem>();
+                foreach (var (_, group) in AppGroupConfigSchema.EnumerateGroups(archive.Root)) {
                     var items = AppGroupConfigSchema.GetItems(group);
                     string id = GroupStore.Id(group);
-                    return new BackupGroupPreviewItem {
+                    var preview = new BackupGroupPreviewItem {
                         GroupId = id,
                         GroupName = group["groupName"]!.GetValue<string>(),
+                        GroupIcon = await PreviewIconAsync(archive, group["groupIcon"]?.GetValue<string>()),
                         ShortcutCount = items.Count,
                         Details = $"{items.Count} items · {id}"
                     };
-                }).ToList();
+                    foreach (var item in items.Take(7)) {
+                        var image = await PreviewIconAsync(archive, item?["icon"]?.GetValue<string>());
+                        if (image != null) preview.PathIcons.Add(image);
+                    }
+                    preview.AdditionalIconsCount = Math.Max(0, items.Count - 7);
+                    previews.Add(preview);
+                }
                 var dialog = new BackupImportDialog(previews) { XamlRoot = _parentWindow.Content.XamlRoot };
                 await dialog.ShowAsync();
                 var selected = dialog.GetSelectedIds();
@@ -100,6 +107,20 @@ namespace AppGroup {
             }
             catch (Exception ex) {
                 await ShowMessageDialogAsync("Import failed", ex.Message);
+            }
+        }
+
+        private static async Task<BitmapImage?> PreviewIconAsync(GroupArchive archive, string? path) {
+            if (archive.Preview(path) is not byte[] bytes) return null;
+            try {
+                using var stream = new MemoryStream(bytes);
+                var image = new BitmapImage { DecodePixelWidth = 48 };
+                await image.SetSourceAsync(stream.AsRandomAccessStream());
+                return image;
+            }
+            catch (Exception ex) {
+                Debug.WriteLine($"Cannot preview icon: {ex.Message}");
+                return null;
             }
         }
 

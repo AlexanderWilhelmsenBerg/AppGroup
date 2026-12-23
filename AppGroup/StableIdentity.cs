@@ -14,11 +14,11 @@ public static class AppGroupConfigSchema
     public const int CurrentVersion = 2;
     public const string VersionProperty = "$schemaVersion";
 
-    public static MigrationResult Migrate(string json)
+    public static MigrationResult Migrate(string json, Func<string, string?>? localShortcut = null)
     {
         try
         {
-            return MigrateCore(JsonNode.Parse(json));
+            return MigrateCore(JsonNode.Parse(json), localShortcut);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or FormatException)
         {
@@ -26,7 +26,7 @@ public static class AppGroupConfigSchema
         }
     }
 
-    private static MigrationResult MigrateCore(JsonNode? parsed)
+    private static MigrationResult MigrateCore(JsonNode? parsed, Func<string, string?>? localShortcut)
     {
         if (parsed is not JsonObject root)
         {
@@ -52,7 +52,7 @@ public static class AppGroupConfigSchema
 
         if (version < 2)
         {
-            MigrateLegacyToV2(migrated);
+            MigrateLegacyToV2(migrated, localShortcut);
             migrated[VersionProperty] = CurrentVersion;
             changed = true;
         }
@@ -317,7 +317,7 @@ public static class AppGroupConfigSchema
         throw new ConfigMigrationException($"'{VersionProperty}' must be a positive integer.");
     }
 
-    private static void MigrateLegacyToV2(JsonObject root)
+    private static void MigrateLegacyToV2(JsonObject root, Func<string, string?>? localShortcut)
     {
         List<KeyValuePair<string, JsonObject>> groups = EnumerateGroups(root).ToList();
         Dictionary<string, List<string>> idsByName = new(StringComparer.OrdinalIgnoreCase);
@@ -373,7 +373,7 @@ public static class AppGroupConfigSchema
                     item["workingDirectory"] ??= string.Empty;
                     item["runAsAdministrator"] ??= false;
                     item["type"] ??= "launch";
-                    item["appIdentity"] ??= null;
+                    item["appIdentity"] ??= item["aumid"]?.DeepClone() ?? item["AUMID"]?.DeepClone();
                     item["subgroupId"] ??= null;
                     items.Add(item);
                     ordinal++;
@@ -395,7 +395,18 @@ public static class AppGroupConfigSchema
 
                 string? target = item["target"]?.GetValue<string>();
                 string? candidateName = TryGetLegacySubgroupName(target);
-                if (candidateName is null) continue;
+                if (candidateName is null)
+                {
+                    // Copied desktop links can have arbitrary file names. Only the local
+                    // migration may inspect them. Never follow links supplied by a backup.
+                    if (target?.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) == true &&
+                        localShortcut?.Invoke(target) is string arguments)
+                    {
+                        item["type"] = "subgroup";
+                        item["subgroupId"] = GroupActivation.ShortcutId(root, arguments);
+                    }
+                    continue;
+                }
                 item["type"] = "subgroup";
                 if (idsByName.TryGetValue(candidateName, out List<string>? candidates) && candidates.Count == 1)
                     item["subgroupId"] = candidates[0];
@@ -426,8 +437,7 @@ public static class AppGroupConfigSchema
     }
 
     public static bool ValidId(string? value) =>
-        Guid.TryParseExact(value, "D", out Guid guid) && guid != Guid.Empty &&
-        value!.Length == 36;
+        value is { Length: 36 } && Guid.TryParseExact(value, "D", out Guid guid) && guid != Guid.Empty;
 
     private static void ValidateV2(JsonObject root)
     {

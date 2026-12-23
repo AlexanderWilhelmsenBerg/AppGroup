@@ -58,15 +58,27 @@ internal sealed record GroupActivation(GroupAction Action, string Id)
     }
 
     // Windows Script Host returns the raw arguments, including the quotes on old names.
+    internal static string? TypedShortcutId(string arguments)
+    {
+        string raw = arguments.Trim();
+        if (!raw.StartsWith("--group ", StringComparison.OrdinalIgnoreCase) &&
+            !raw.StartsWith("--group=", StringComparison.OrdinalIgnoreCase)) return null;
+        string id = raw[8..].Trim().Trim('"');
+        return ValidId(id) ? id : null;
+    }
+
+    internal static bool MatchesPin(string arguments, string id, string? uniqueLegacyName)
+    {
+        string raw = arguments.Trim();
+        if (raw.StartsWith("--", StringComparison.Ordinal))
+            return string.Equals(TypedShortcutId(raw), id, StringComparison.OrdinalIgnoreCase);
+        return uniqueLegacyName != null && raw.Trim('"').Equals(uniqueLegacyName, StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static string? ShortcutId(JsonObject root, string arguments)
     {
         string raw = arguments.Trim();
-        if (raw.StartsWith("--group ", StringComparison.OrdinalIgnoreCase) ||
-            raw.StartsWith("--group=", StringComparison.OrdinalIgnoreCase))
-        {
-            string id = raw[8..].Trim().Trim('"');
-            return ValidId(id) ? id : null;
-        }
+        if (raw.StartsWith("--", StringComparison.Ordinal)) return TypedShortcutId(raw);
         return ResolveGroup(root, raw.Trim('"'), byName: true).Group?.StableId;
     }
 }

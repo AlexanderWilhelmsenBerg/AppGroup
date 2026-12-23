@@ -98,7 +98,7 @@ namespace AppGroup {
                     var group = GroupImport.FromTaskbarGroups(preview.GroupFolder, XElement.Load(xml), AppPaths.BaseDataPath);
                     ids.Add(AppGroupConfigSchema.AddGroup(source, group));
                 }
-                return GroupImport.Append(JsonConfigHelper.Store, source, ids);
+                return GroupImport.Append(JsonConfigHelper.Store, source, ids, AppPaths.BaseDataPath);
             });
             foreach (string id in result.Added) JsonConfigHelper.EnsureShortcut(id);
             return result;

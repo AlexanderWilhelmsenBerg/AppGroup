@@ -15,7 +15,7 @@ internal static class GroupImport
 {
     // Compute the entire mapping before adding anything. Copying a child can turn an
     // otherwise identical parent into a conflict, even through a cycle.
-    internal static ImportResult Append(GroupStore store, JsonObject source, ISet<string> selected)
+    internal static ImportResult Append(GroupStore store, JsonObject source, ISet<string> selected, string? dataPath = null)
     {
         var incoming = EnumerateGroups(ParseCurrent(source.ToJsonString()))
             .Select(pair => pair.Value).ToDictionary(Id, StringComparer.OrdinalIgnoreCase);
@@ -29,13 +29,20 @@ internal static class GroupImport
             var taken = existing.Values.SelectMany(g => GetItems(g).OfType<JsonObject>().Append(g))
                 .Select(Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var map = groups.ToDictionary(Id, Id, StringComparer.OrdinalIgnoreCase);
+            var owners = existing.Values.SelectMany(g => GetItems(g).OfType<JsonObject>()
+                .Select(item => (Item: Id(item), Group: Id(g))))
+                .ToDictionary(p => p.Item, p => p.Group, StringComparer.OrdinalIgnoreCase);
             foreach (var group in groups)
             {
                 foreach (var item in GetItems(group).OfType<JsonObject>())
                 {
+                    // Normalize item-only collisions before comparing an earlier import.
+                    if (taken.Contains(Id(item)) && (!owners.TryGetValue(Id(item), out string? owner) ||
+                        !owner.Equals(Id(group), StringComparison.OrdinalIgnoreCase)))
+                        item["id"] = CreateDeterministicLegacyId("import-item", Id(group), Id(item));
                     if (item["subgroupId"]?.GetValue<string>() is not string child || map.ContainsKey(child)) continue;
-                    if (incoming.TryGetValue(child, out var omitted) &&
-                        existing.TryGetValue(child, out var local) && !Equivalent(omitted, local))
+                    if (existing.TryGetValue(child, out var local) &&
+                        (!incoming.TryGetValue(child, out var omitted) || !Equivalent(omitted, local)))
                     {
                         item["unresolvedSubgroupId"] = child;
                         item["subgroupId"] = null;
@@ -47,6 +54,15 @@ internal static class GroupImport
 
             // Deterministic copy IDs make repeating an identical selection a no-op.
             string seed = CreateDeterministicLegacyId("selection", groups.Select(g => g.ToJsonString()).ToArray());
+            // A newly appended parent can already point at a previous conflict copy.
+            // Start with those mappings, then propagate any new changes to its ancestors.
+            foreach (var group in groups)
+            {
+                string id = Id(group);
+                string copy = CreateDeterministicLegacyId("import-group", seed, id);
+                if (existing.ContainsKey(copy) && existing.TryGetValue(id, out var prior) && !Equivalent(group, prior))
+                    map[id] = copy;
+            }
             bool changed;
             do
             {
@@ -55,10 +71,9 @@ internal static class GroupImport
                 {
                     string id = Id(group);
                     if (map[id] != id || !taken.Contains(id)) continue;
-                    if (existing.TryGetValue(id, out var local) && Equivalent(group, local) &&
-                        !GetItems(group).OfType<JsonObject>().Any(item =>
-                            item["subgroupId"]?.GetValue<string>() is string child &&
-                            map.TryGetValue(child, out var remapped) && remapped != child)) continue;
+                    var candidate = group.DeepClone().AsObject();
+                    RemapChildren(candidate, map);
+                    if (existing.TryGetValue(id, out var local) && Equivalent(candidate, local)) continue;
                     map[id] = CreateDeterministicLegacyId("import-group", seed, id);
                     changed = true;
                 }
@@ -68,15 +83,14 @@ internal static class GroupImport
             {
                 string original = Id(group);
                 string id = map[original];
-                if (id == original && existing.TryGetValue(id, out var local) && Equivalent(group, local)) continue;
+                RemapChildren(group, map);
                 group["id"] = id;
                 foreach (var item in GetItems(group).OfType<JsonObject>())
                 {
-                    if (id != original || taken.Contains(Id(item)))
+                    if (id != original)
                         item["id"] = CreateDeterministicLegacyId("import-item", id, Id(item));
-                    if (item["subgroupId"]?.GetValue<string>() is string child && map.TryGetValue(child, out var target))
-                        item["subgroupId"] = target;
                 }
+                if (id != original && dataPath != null) GroupAssets.CopyOwnedIcons(group, dataPath, id);
                 RebuildCompatibilityPath(group);
                 if (existing.TryGetValue(id, out var prior))
                 {
@@ -89,6 +103,13 @@ internal static class GroupImport
             }
         });
         return new(added, groups.Length - added.Count, copies, unresolved);
+    }
+
+    private static void RemapChildren(JsonObject group, Dictionary<string, string> map)
+    {
+        foreach (var item in GetItems(group).OfType<JsonObject>())
+            if (item["subgroupId"]?.GetValue<string>() is string child && map.TryGetValue(child, out var target))
+                item["subgroupId"] = target;
     }
 
     private static bool Equivalent(JsonObject a, JsonObject b)

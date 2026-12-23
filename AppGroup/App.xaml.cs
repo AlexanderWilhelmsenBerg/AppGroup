@@ -74,8 +74,6 @@ namespace AppGroup {
                 InitializeSystemTray();
                 await ApplySavedThemeAsync();
                 if (cmdArgs.Length > 1) {
-                    string command = cmdArgs[1];
-
                     if (Program.InitialEditId is not null) {
                         ShowEditWindow();
                         HideMainWindow();
@@ -88,7 +86,7 @@ namespace AppGroup {
                         // Wait for window to be fully initialized before showing
                         await Task.Delay(300);
 
-                        // Send group name first, then show
+                        // Send the resolved ID before showing the popup.
                         IntPtr popupHWnd = popupWindow?.GetWindowHandle() ?? IntPtr.Zero;
                         if (popupHWnd != IntPtr.Zero) {
                             NativeMethods.SendString(popupHWnd, $"{groupSelector}|{Program.InitialClickPos.X},{Program.InitialClickPos.Y}");

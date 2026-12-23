@@ -11,7 +11,7 @@ namespace AppGroup;
 
 // The lock covers the entire read/compare/write transaction, including first migration.
 // Never hold it while awaiting UI or shell work.
-internal sealed class GroupStore(string filePath)
+internal sealed class GroupStore(string filePath, Func<string, string?>? localShortcut = null)
 {
     private readonly string path = Path.GetFullPath(filePath);
 
@@ -41,7 +41,7 @@ internal sealed class GroupStore(string filePath)
             AtomicWrite(path, empty.ToJsonString(), replace: false);
             return empty;
         }
-        var migration = Migrate(original);
+        var migration = Migrate(original, localShortcut);
         if (migration.Changed)
         {
             string backup = path + ".pre-schema2.bak";
@@ -93,13 +93,16 @@ internal sealed class GroupStore(string filePath)
         return root[group.Slot]!.AsObject();
     }
 
-    public void Save(string id, JsonObject? expected, JsonObject edited, IEnumerable<PersistedGroupItem> items)
+    public string? Save(string id, JsonObject? expected, JsonObject edited, IEnumerable<PersistedGroupItem> items)
     {
+        string? uniqueLegacyName = null;
         Change(root =>
         {
             var reference = FindGroupByStableId(root, id);
             var group = reference is null ? null : root[reference.Slot]!.AsObject();
             if (!JsonNode.DeepEquals(group, expected)) throw Stale();
+            if (reference != null && ResolveGroup(root, reference.DisplayName, byName: true).Group?.StableId == id)
+                uniqueLegacyName = reference.DisplayName;
             group ??= CreateGroup(edited["groupName"]!.GetValue<string>());
             group["id"] = id;
             foreach (var (key, value) in edited)
@@ -132,6 +135,7 @@ internal sealed class GroupStore(string filePath)
             RebuildCompatibilityPath(group);
             if (reference is null) AddGroup(root, group);
         });
+        return uniqueLegacyName;
     }
 
     internal static string Id(JsonObject node) => node["id"]!.GetValue<string>();
@@ -150,6 +154,7 @@ internal sealed class GroupStore(string filePath)
             JsonObject copy = RequireGroup(root, id).DeepClone().AsObject();
             copy["groupName"] = copy["groupName"]!.GetValue<string>() + " - Copy";
             copy["id"] = newId;
+            GroupAssets.CopyOwnedIcons(copy, Path.GetDirectoryName(path) ?? ".", newId);
             foreach (var item in GetItems(copy).OfType<JsonObject>()) item["id"] = NewStableId();
             RebuildCompatibilityPath(copy);
             AddGroup(root, copy);

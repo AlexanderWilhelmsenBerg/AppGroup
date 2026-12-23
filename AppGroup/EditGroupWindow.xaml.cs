@@ -311,7 +311,7 @@
             private void MainWindow_Closed(object sender, WindowEventArgs args) {
                 fileWatcher?.Dispose();
 
-                if (tempIcon is not null) File.Delete(tempIcon);
+                ClearPreview();
             }
 
             private void ExeListView_DragOver(object sender, DragEventArgs e) {
@@ -591,8 +591,17 @@
                 }
             }
 
+            private void ClearPreview() {
+                if (tempIcon is null) return;
+                try { File.Delete(tempIcon); }
+                catch (IOException ex) { Debug.WriteLine(ex.Message); }
+                tempIcon = null;
+            }
+
             private void ResetUIToDefaults() {
+                    ClearPreview();
                     _snapshot = null;
+                    CurrentItem = null;
                     regularIcon = true;
                     LayoutComboBox.SelectedIndex = 0;
                     HeaderPositionComboBox.SelectedIndex = 0;
@@ -625,6 +634,7 @@
 
             private async void CreateGridIcon() {
                 if (_isLoadingData) return;
+                string owner = _stableGroupId;
                 var selectedItem = IconGridComboBox.SelectedItem;
                 if (selectedItem != null && int.TryParse(selectedItem.ToString(), out int selectedSize)) {
                 var selectedItems = GetDisplayOrderedExeFiles().Take(selectedSize * selectedSize).ToList();   // was: ExeFiles.Take(...)
@@ -632,8 +642,9 @@
                 //var selectedItems = ExeFiles.Take(selectedSize * selectedSize).ToList();
                 try {
                         IconHelper iconHelper = new IconHelper();
-                        selectedIconPath = await iconHelper.CreateGridIconAsync(
-                            selectedItems, selectedSize, IconPreviewImage, IconPreviewBorder) ?? "";
+                        string? generated = await iconHelper.CreateGridIconAsync(
+                            selectedItems, selectedSize, IconPreviewImage, IconPreviewBorder);
+                        if (owner == _stableGroupId && generated != null) selectedIconPath = generated;
                     }
                     catch (Exception ex) {
                         ShowErrorDialog("Error creating grid icon", ex.Message);
@@ -792,7 +803,7 @@
                 //string groupsFolder = Path.Combine(appDataPath, "Groups");
                 //Directory.CreateDirectory(groupsFolder);
                 if (string.IsNullOrWhiteSpace(_stableGroupId)) return;
-                currentGroupPath = Path.Combine(JsonConfigHelper.GetGroupFolderPath(_stableGroupId), "Assets");
+                currentGroupPath = GroupAssets.AssetFolder(AppPaths.BaseDataPath, _stableGroupId);
                 originalItemIconPath = File.Exists(item.FilePath) ? await IconCache.GetIconPathAsync(item.FilePath) : null;
                 ItemIconPreview.Source = null;
                 if (File.Exists(item.IconPath) && item.IconPath != originalItemIconPath) {
@@ -800,7 +811,7 @@
                         ItemIconPreview.Source = new BitmapImage(new Uri(item.IconPath));
                     }
                     else {
-                        selectedItemIconPath = originalItemIconPath;
+                        selectedItemIconPath = item.IconPath ?? originalItemIconPath;
                         if (!string.IsNullOrEmpty(originalItemIconPath))
                             ItemIconPreview.Source = new BitmapImage(new Uri(originalItemIconPath));
                     }
@@ -928,47 +939,45 @@
                     string headerPosition = (HeaderPositionComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Top";
                     string layout = (LayoutComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Default";
                     string sortMode = (SortModeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? DEFAULT_SORT_MODE;
-                    string groupFolder = JsonConfigHelper.GetGroupFolderPath(_stableGroupId);
                     string icoFilePath = _snapshot?["groupIcon"]?.GetValue<string>() ?? "";
                     if (!string.IsNullOrEmpty(selectedIconPath) && selectedIconPath != tempIcon) {
-                    string assetFolder = Path.Combine(groupFolder, "Assets", Guid.NewGuid().ToString("N"));
-                    Directory.CreateDirectory(assetFolder);
-                    File.SetAttributes(assetFolder, File.GetAttributes(assetFolder) | System.IO.FileAttributes.Hidden);
+                        string assetFolder = Path.Combine(GroupAssets.AssetFolder(AppPaths.BaseDataPath, _stableGroupId), Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(assetFolder);
+                        File.SetAttributes(assetFolder, File.GetAttributes(assetFolder) | System.IO.FileAttributes.Hidden);
 
-                    string iconBaseName = regularIcon ? "group_regular"
-                        : IconGridComboBox.SelectedItem?.ToString() == "3" ? "group_grid3" : "group_grid";
-                    icoFilePath = Path.Combine(assetFolder, iconBaseName + ".ico");
-                    string originalImageExtension = Path.GetExtension(selectedIconPath);
-                    if (originalImageExtension.Equals(".ico", StringComparison.OrdinalIgnoreCase)) {
-                        File.Copy(selectedIconPath, icoFilePath, true);
-                    }
-                    else if (originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
-                        string? extractedPngPath = await IconCache.GetIconPathAsync(selectedIconPath);
-                        if (string.IsNullOrEmpty(extractedPngPath)) {
-                            await ShowDialog("Error", "Failed to extract icon from EXE file.");
+                        string iconBaseName = regularIcon ? "group_regular"
+                            : IconGridComboBox.SelectedItem?.ToString() == "3" ? "group_grid3" : "group_grid";
+                        icoFilePath = Path.Combine(assetFolder, iconBaseName + ".ico");
+                        string originalImageExtension = Path.GetExtension(selectedIconPath);
+                        if (originalImageExtension.Equals(".ico", StringComparison.OrdinalIgnoreCase)) {
+                            File.Copy(selectedIconPath, icoFilePath, true);
+                        }
+                        else if (originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
+                            string? extractedPngPath = await IconCache.GetIconPathAsync(selectedIconPath);
+                            if (string.IsNullOrEmpty(extractedPngPath)) {
+                                await ShowDialog("Error", "Failed to extract icon from EXE file.");
+                                return;
+                            }
+                            string pngFilePath = Path.Combine(assetFolder, iconBaseName + ".png");
+                            File.Copy(extractedPngPath, pngFilePath, true);
+                            if (!await IconHelper.ConvertToIco(pngFilePath, icoFilePath)) {
+                                await ShowDialog("Error", "Failed to convert extracted PNG to ICO format.");
+                                return;
+                            }
+                        }
+                        else if (!await IconHelper.ConvertToIco(selectedIconPath, icoFilePath)) {
+                            await ShowDialog("Error", "Failed to convert image to ICO format.");
                             return;
                         }
-                        string pngFilePath = Path.Combine(assetFolder, iconBaseName + ".png");
-                        File.Copy(extractedPngPath, pngFilePath, true);
-                        if (!await IconHelper.ConvertToIco(pngFilePath, icoFilePath)) {
-                            await ShowDialog("Error", "Failed to convert extracted PNG to ICO format.");
-                            return;
+
+                        if (!originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
+                            copiedImagePath = Path.Combine(assetFolder, iconBaseName + originalImageExtension);
+                            if (!string.Equals(Path.GetFullPath(selectedIconPath), Path.GetFullPath(copiedImagePath), StringComparison.OrdinalIgnoreCase))
+                                File.Copy(selectedIconPath, copiedImagePath, true);
                         }
                     }
-                    else if (!await IconHelper.ConvertToIco(selectedIconPath, icoFilePath)) {
-                        await ShowDialog("Error", "Failed to convert image to ICO format.");
-                        return;
-                    }
 
-                    if (!originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
-                        copiedImagePath = Path.Combine(assetFolder, iconBaseName + originalImageExtension);
-                        if (!string.Equals(Path.GetFullPath(selectedIconPath), Path.GetFullPath(copiedImagePath), StringComparison.OrdinalIgnoreCase))
-                            File.Copy(selectedIconPath, copiedImagePath, true);
-                    }
-
-                    }
-
-                    bool groupHeader = GroupHeader.IsEnabled && GroupHeader.IsOn;
+                    bool groupHeader = GroupHeader.IsOn;
                     if (GroupColComboBox.SelectedItem == null ||
                         !int.TryParse(GroupColComboBox.SelectedItem.ToString(), out int groupCol) || groupCol <= 0) {
                         await ShowDialog("Error", "Please select a valid group column value.");
@@ -989,21 +998,13 @@
                         ["labelPosition"] = labelPosition, ["headerPosition"] = headerPosition, ["layout"] = layout,
                         ["showOnTray"] = ShowOnTray.IsOn, ["sortMode"] = sortMode
                     };
-                    string oldName = GetOldGroupName();
-                    string? legacy = _snapshot != null && AppGroupConfigSchema.ResolveGroup(
-                        JsonConfigHelper.ReadCurrentRoot(), oldName, byName: true).Group?.StableId == _stableGroupId
-                        ? oldName : null;
-                    JsonConfigHelper.Store.Save(_stableGroupId, _snapshot, edited, persistedItems);
+                    string? legacy = JsonConfigHelper.Store.Save(_stableGroupId, _snapshot, edited, persistedItems);
                     _snapshot = GroupStore.RequireGroup(JsonConfigHelper.ReadCurrentRoot(), _stableGroupId);
                     JsonConfigHelper.CreateOrUpdateGroupShortcut(_stableGroupId, newGroupName, icoFilePath);
                     await TaskbarManager.UpdateTaskbarShortcutIcon(_stableGroupId, legacy, newGroupName, icoFilePath);
                     GroupTrayManager.SyncFromJson();
 
-                    if (!string.IsNullOrEmpty(tempIcon) && File.Exists(tempIcon)) {
-                        try { File.Delete(tempIcon); } catch (Exception ex) { Debug.WriteLine(ex.Message); }
-                        tempIcon = null;
-                    }
-
+                    ClearPreview();
                     IntPtr hWnd = NativeMethods.FindWindow(null, "App Group");
                     if (hWnd != IntPtr.Zero) NativeMethods.SetForegroundWindow(hWnd);
                     this.Hide();
@@ -1061,6 +1062,8 @@
                         await bitmapImage.SetSourceAsync(stream);
                     }
 
+                    if (!string.IsNullOrEmpty(selectedItemIconPath))
+                        selectedItemIconPath = GroupAssets.Copy(AppPaths.BaseDataPath, _stableGroupId, selectedItemIconPath);
                     ItemIconPreview.Source = bitmapImage;
                 }
                 catch (Exception ex) {

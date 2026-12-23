@@ -12,7 +12,7 @@ namespace AppGroup
 {
     public class JsonConfigHelper
     {
-        internal static GroupStore Store => new(GetDefaultConfigPath());
+        internal static GroupStore Store => new(GetDefaultConfigPath(), LocalShortcutArguments);
 
         public static string GetDefaultConfigPath(string fileName = "appgroups.json")
         {
@@ -56,18 +56,31 @@ namespace AppGroup
             }
             if (AppGroupConfigSchema.TryGetLegacySubgroupName(path) is string name)
                 return ("subgroup", AppGroupConfigSchema.ResolveGroup(root, name, byName: true).Group?.StableId);
-            if (File.Exists(path))
+            return LocalShortcutArguments(path) is string args
+                ? ("subgroup", GroupActivation.ShortcutId(root, args)) : ("launch", null);
+        }
+
+        internal static string? LocalShortcutArguments(string path)
+        {
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
+                !path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return null;
+            try
             {
                 var link = (IWshShortcut)new WshShell().CreateShortcut(path);
                 if (string.Equals(link.TargetPath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
-                    return ("subgroup", GroupActivation.ShortcutId(root, link.Arguments));
+                    return link.Arguments;
             }
-            return ("launch", null);
+            catch (System.Runtime.InteropServices.COMException ex) { Debug.WriteLine(ex.Message); }
+            return null;
         }
 
         public static void CreateOrUpdateGroupShortcut(string stableGroupId, string groupName, string iconPath)
         {
-            string shortcutPath = GetGroupShortcutPath(stableGroupId);
+            WriteShortcut(GetGroupShortcutPath(stableGroupId), stableGroupId, groupName, iconPath);
+        }
+
+        internal static void WriteShortcut(string shortcutPath, string stableGroupId, string groupName, string iconPath)
+        {
             string? directory = Path.GetDirectoryName(shortcutPath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -77,6 +90,7 @@ namespace AppGroup
             string targetPath = Process.GetCurrentProcess().MainModule?.FileName
                 ?? Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "AppGroup.exe");
 
+            if (new FileInfo(shortcutPath).LinkTarget is not null) throw new IOException("Redirected shortcut path.");
             WshShell shell = new();
             IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(shortcutPath);
             shortcut.TargetPath = targetPath;

@@ -29,6 +29,39 @@ internal static class GroupAssets
         if (new DirectoryInfo(path).LinkTarget != null) throw new InvalidDataException("Refusing redirected asset folder.");
     }
 
+    internal static string AssetFolder(string dataPath, string id)
+    {
+        string folder = Path.Combine(DirectoryFor(dataPath, id), "Assets");
+        CheckDirectory(folder);
+        return folder;
+    }
+
+    internal static bool Owned(string dataPath, string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !Supported(Path.GetExtension(path))) return false;
+        string relative = Path.GetRelativePath(dataPath, path);
+        var segments = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (segments.Length < 2 || !(segments[0].Equals("Groups", StringComparison.OrdinalIgnoreCase) ||
+            segments[0].Equals("Icons", StringComparison.OrdinalIgnoreCase))) return false;
+        string current = dataPath;
+        foreach (string part in segments)
+        {
+            if (part is "" or "." or ".." || part.Contains(':')) return false;
+            current = Path.Combine(current, part);
+            if (!File.Exists(current) && !Directory.Exists(current)) return false;
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Refusing redirected icon path.");
+        }
+        return File.Exists(path);
+    }
+
+    internal static void CopyOwnedIcons(JsonObject group, string dataPath, string newId)
+    {
+        foreach (var (node, key) in GroupArchive.Icons(group))
+            if (node[key]?.GetValue<string>() is string path && Owned(dataPath, path))
+                node[key] = Copy(dataPath, newId, path);
+    }
+
     internal static bool Supported(string extension) =>
         extension.ToLowerInvariant() is ".ico" or ".png" or ".jpg" or ".jpeg";
 
@@ -57,8 +90,7 @@ internal static class GroupAssets
     {
         string extension = Path.GetExtension(original).ToLowerInvariant();
         if (!Supported(extension)) throw new InvalidDataException("Unsupported icon format.");
-        string folder = Path.Combine(DirectoryFor(dataPath, id), "Assets");
-        CheckDirectory(folder);
+        string folder = AssetFolder(dataPath, id);
         Directory.CreateDirectory(folder);
         string style = original.Contains("grid3") ? "_grid3" : original.Contains("grid") ? "_grid" : "_regular";
         string path = Path.Combine(folder, Convert.ToHexString(SHA256.HashData(bytes)) + style + extension);
@@ -87,7 +119,7 @@ internal sealed class GroupArchive : IDisposable
     private readonly Dictionary<string, ZipArchiveEntry> entries = new(StringComparer.OrdinalIgnoreCase);
     internal JsonObject Root { get; }
 
-    private static IEnumerable<(JsonObject Node, string Key)> Icons(JsonObject group)
+    internal static IEnumerable<(JsonObject Node, string Key)> Icons(JsonObject group)
     {
         yield return (group, "groupIcon");
         foreach (var item in GetItems(group).OfType<JsonObject>()) yield return (item, "icon");
@@ -106,26 +138,20 @@ internal sealed class GroupArchive : IDisposable
                 {
                     foreach (var (node, key) in Icons(group))
                     {
-                        if (node[key]?.GetValue<string>() is not string path ||
-                            !GroupAssets.Supported(Path.GetExtension(path)) || !Path.IsPathFullyQualified(path)) continue;
+                        if (node[key]?.GetValue<string>() is not string path || !GroupAssets.Owned(dataPath, path)) continue;
                         string relative = Path.GetRelativePath(dataPath, path).Replace('\\', '/');
-                        if (!relative.StartsWith("Groups/", StringComparison.OrdinalIgnoreCase) &&
-                            !relative.StartsWith("Icons/", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!File.Exists(path) || !names.Add(relative)) continue;
-                        string current = dataPath;
-                        foreach (string part in relative.Split('/'))
-                        {
-                            current = Path.Combine(current, part);
-                            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                                throw new InvalidDataException("Refusing redirected icon path.");
-                        }
+                        if (!names.Add(relative)) continue;
                         if (new FileInfo(path).Length > GroupAssets.MaxBytes) throw new InvalidDataException("Icon too large.");
                         zip.CreateEntryFromFile(path, relative);
                     }
                 }
+                string json = root.ToJsonString();
+                if (Encoding.UTF8.GetByteCount(json) > GroupAssets.MaxBytes)
+                    throw new InvalidDataException("Configuration too large for backup.");
                 using var writer = new StreamWriter(zip.CreateEntry("appgroups.json").Open());
-                writer.Write(root.ToJsonString());
+                writer.Write(json);
             }
+            using (var check = new GroupArchive(temp)) { }
             File.Move(temp, destination, true);
         }
         finally { File.Delete(temp); }
@@ -154,6 +180,30 @@ internal sealed class GroupArchive : IDisposable
         catch { Dispose(); throw; }
     }
 
+    private ZipArchiveEntry? FindIcon(string? path)
+    {
+        if (path == null || !GroupAssets.Supported(Path.GetExtension(path))) return null;
+        string normalized = "/" + path.Replace('\\', '/');
+        foreach (string prefix in new[] { "/Groups/", "/Icons/" })
+        {
+            int offset = normalized.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+            while (offset >= 0)
+            {
+                if (entries.TryGetValue(normalized[(offset + 1)..], out var entry)) return entry;
+                offset = normalized.IndexOf(prefix, offset + 1, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return null;
+    }
+
+    internal byte[]? Preview(string? path)
+    {
+        var entry = FindIcon(path);
+        if (entry == null || entry.Length > 1024 * 1024) return null;
+        using var stream = entry.Open();
+        return GroupAssets.ReadBounded(stream, 1024 * 1024);
+    }
+
     // Archive names are lookup keys only. Output paths are generated locally.
     internal ImportResult Import(GroupStore store, ISet<string> selected, string dataPath)
     {
@@ -164,21 +214,19 @@ internal sealed class GroupArchive : IDisposable
             if (!selected.Contains(id)) continue;
             foreach (var (node, key) in Icons(group))
             {
-                if (node[key]?.GetValue<string>() is not string path || !GroupAssets.Supported(Path.GetExtension(path))) continue;
-                string normalized = "/" + path.Replace('\\', '/');
-                int offset = normalized.LastIndexOf("/Groups/", StringComparison.OrdinalIgnoreCase);
-                if (offset < 0) offset = normalized.LastIndexOf("/Icons/", StringComparison.OrdinalIgnoreCase);
-                if (offset < 0 || !entries.TryGetValue(normalized[(offset + 1)..], out var entry)) continue;
+                string? path = node[key]?.GetValue<string>();
+                var entry = FindIcon(path);
+                if (entry == null) continue;
                 using var stream = entry.Open();
                 byte[] bytes = GroupAssets.ReadBounded(stream, GroupAssets.MaxBytes);
                 string local = Path.GetFullPath(Path.Combine(dataPath, entry.FullName));
-                if (string.Equals(local, path, StringComparison.OrdinalIgnoreCase) && File.Exists(local) &&
-                    File.ReadAllBytes(local).SequenceEqual(bytes)) continue;
+                if (string.Equals(local, path, StringComparison.OrdinalIgnoreCase) && GroupAssets.Owned(dataPath, local) &&
+                    new FileInfo(local).Length == bytes.Length && File.ReadAllBytes(local).SequenceEqual(bytes)) continue;
                 node[key] = GroupAssets.Save(dataPath, id, entry.Name, bytes);
             }
             RebuildCompatibilityPath(group);
         }
-        return GroupImport.Append(store, source, selected);
+        return GroupImport.Append(store, source, selected, dataPath);
     }
 
     public void Dispose() => archive.Dispose();

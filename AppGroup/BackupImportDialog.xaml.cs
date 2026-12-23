@@ -1,5 +1,6 @@
 ﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -13,8 +14,8 @@ namespace AppGroup
         public string GroupName { get; set; } = string.Empty;
         public string Details { get; set; } = "";
         public int ShortcutCount { get; set; }
-        public string? GroupIcon { get; set; }
-        public List<string> PathIcons { get; set; } = new();
+        public BitmapImage? GroupIcon { get; set; }
+        public List<BitmapImage> PathIcons { get; set; } = new();
         public int AdditionalIconsCount { get; set; }
         public string AdditionalIconsText => AdditionalIconsCount > 0 ? $"+{AdditionalIconsCount}" : string.Empty;
 

@@ -31,10 +31,10 @@ jobs:
           dotnet-version: 8.0.x
 
       - name: Restore AppGroup
-        run: dotnet restore .\AppGroup\AppGroup.csproj -p:Platform=x64 -r win-x64
+        run: dotnet restore .\AppGroup\AppGroup.csproj -p:Platform=x64 -r win-x64 -warnaserror
 
       - name: Build AppGroup
-        run: dotnet build .\AppGroup\AppGroup.csproj --configuration Release --no-restore -p:Platform=x64 -r win-x64
+        run: dotnet build .\AppGroup\AppGroup.csproj --configuration Release --no-restore -p:Platform=x64 -r win-x64 -warnaserror
 
       - name: Verify AppGroup version
         shell: pwsh
@@ -84,10 +84,10 @@ jobs:
           "File version: $($exe.VersionInfo.FileVersion)" | Add-Content (Join-Path $artifactDir 'BUILD_INFO.txt')
 
       - name: Restore tests
-        run: dotnet restore .\tests\AppGroup.Tests\AppGroup.Tests.csproj
+        run: dotnet restore .\tests\AppGroup.Tests\AppGroup.Tests.csproj -warnaserror
 
       - name: Run tests
-        run: dotnet test .\tests\AppGroup.Tests\AppGroup.Tests.csproj --configuration Release --no-restore --verbosity normal
+        run: dotnet test .\tests\AppGroup.Tests\AppGroup.Tests.csproj --configuration Release --no-restore --verbosity normal -warnaserror
 
       - name: Upload Windows x64 smoke-test artifact
         uses: actions/upload-artifact@v4

@@ -53,7 +53,7 @@ Organize, customize, and launch your apps from the Windows taskbar. Create group
 - `.agz` (AppGroupZip) format for import, export, backup, and sharing
 - Import from **TaskbarGroups** — migrate existing groups directly
 - Preview and selectively import groups — check or uncheck before confirming
-- Imported groups are always appended, never overwriting existing ones
+- [Imports preserve existing groups](docs/stable-identity.md). Exact repeats are skipped and conflicts create separate copies
 
 ### System & Performance
 - System tray support
@@ -127,7 +127,7 @@ Add an existing group as an item inside another group. Subgroups can be nested w
 
 Click **⋮** in the main window → **Import** → choose **`.agz`** or **TaskbarGroups**.
 
-A preview will show all groups — check or uncheck individual groups before confirming. Selected groups are appended to your existing setup.
+A preview will show all groups — check or uncheck individual groups before confirming. Only selected groups are imported. Identical repeats are skipped, and conflicting versions are added as separate copies.
 
 ---
 

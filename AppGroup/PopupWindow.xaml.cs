@@ -113,7 +113,6 @@ namespace AppGroup {
         internal string _groupFilter;
         private NativeMethods.POINT? _receivedCursorPos;
         private JsonObject _snapshot = new();
-        private bool _anyGroupDisplayed;
         private DataTemplate? _itemTemplate;
         private DataTemplate? _itemTemplateWithLabel;
         private DataTemplate? _itemTemplateHorizontalLabel;
@@ -513,6 +512,10 @@ namespace AppGroup {
                         }
 
                         this.DispatcherQueue.TryEnqueue(async () => {
+                            if (!AppGroupConfigSchema.ValidId(groupName)) {
+                                ShowErrorDialog("Outdated group request. Restart AppGroup and re-pin the group.");
+                                return;
+                            }
                             _groupFilter = groupName;
                             _receivedCursorPos = parsedClickPos ?? _lastClickPos;
                             await LoadConfiguration();
@@ -676,14 +679,23 @@ namespace AppGroup {
         private async Task LoadConfiguration() {
           
             if (Interlocked.CompareExchange(ref _isLoadingConfig, 1, 0) != 0) return;
+            string requestedId = _groupFilter;
             try {
                 string configPath = JsonConfigHelper.GetDefaultConfigPath();
                 
                 await ReadGroupsAsync();
+                if (_groupFilter != requestedId) return;
                 _lastConfigLoad = File.GetLastWriteTime(configPath);
 
+                if (!_groups.ContainsKey(_groupFilter)) {
+                    PopupItems.Clear();
+                    if (_groupFilter != "Popup Window")
+                        ShowErrorDialog("Group missing. Open AppGroup and re-pin the intended group.");
+                    return;
+                }
                 if (_groups != null) {
                     await InitializeWindow();
+                    if (_groupFilter != requestedId) return;
                     await CreateDynamicContent();
 
                     if (!string.IsNullOrEmpty(_groupFilter)) {
@@ -703,10 +715,11 @@ namespace AppGroup {
                 }
             }
             catch (Exception ex) {
-                Debug.WriteLine($"Error loading configuration: {ex.Message}");
+                ShowErrorDialog($"Could not load the group. Check appgroups.json and reopen it. {ex.Message}");
             }
             finally {
                 Interlocked.Exchange(ref _isLoadingConfig, 0);
+                if (_groupFilter != requestedId) await LoadConfiguration();
             }
         }
 
@@ -715,23 +728,17 @@ namespace AppGroup {
             PopupItems.Clear();
             GridPanel.Children.Clear();
             HeaderText.Text = "";
-            _anyGroupDisplayed = false;
             GridPanel.RenderTransform = null;
             GridPanel.Opacity = 0;
             _iconLoadCts.Cancel();
             _iconLoadCts = new CancellationTokenSource();
 
-            // Fix: snapshot _groups locally. The field can be nulled by a concurrent
-            // deactivation/cleanup (queued via DispatcherQueue) while this loop is
-            // suspended at the `await LoadGridItems` below, during rapid open/close.
             var groupsSnapshot = _groups;
             if (groupsSnapshot == null) return;
 
             foreach (var group in groupsSnapshot) {
-                if (_groupFilter != null && !GroupMatches(group.Value, _groupFilter))
+                if (!GroupMatches(group.Value, _groupFilter))
                     continue;
-
-                _anyGroupDisplayed = true;
 
                 if (group.Value.GroupHeader) {
                     Header.Visibility = Visibility.Visible;
@@ -779,26 +786,15 @@ namespace AppGroup {
 
                 var currentGridView = _gridView;
                 await LoadGridItems(group.Value.Items);
-                if (currentGridView == null) return;
+                if (!GroupMatches(group.Value, _groupFilter)) return;
 
                 currentGridView.ItemsSource = PopupItems;
                 GridPanel.Children.Add(currentGridView);
                 _gridView = currentGridView;
 
-                if (!_anyGroupDisplayed) {
-                    GridPanel.Children.Add(new TextBlock {
-                        Text = "Group missing. Open AppGroup and re-pin the intended group.",
-                        Margin = new Thickness(10),
-                        TextWrapping = TextWrapping.Wrap,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        TextAlignment = TextAlignment.Center
-                    });
-                    this.AppWindow.Resize(new SizeInt32(250, 120));
-                }
             }
         }
 
-        
         private void UnsubscribeGridViewHandlers() {
             if (_gridView != null) {
                 _gridView.RightTapped -= GridView_RightTapped;
@@ -823,7 +819,7 @@ namespace AppGroup {
                 var filteredGroup = FindGroupBySelector(_groupFilter);
 
                 maxPathItems = GetItemCount(filteredGroup.Value);
-                maxColumns = filteredGroup.Value.GroupCol;
+                maxColumns = Math.Max(1, filteredGroup.Value.GroupCol);
                 groupHeader = filteredGroup.Value.GroupHeader;
                 iconGroup = filteredGroup.Value.GroupIcon;
                 _showLabels = filteredGroup.Value.ShowLabels;
@@ -1614,7 +1610,6 @@ _ = Task.WhenAll(iconTasks);
                             GridPanel.Children.Clear();
                             Header.Visibility = Visibility.Collapsed;
                             HeaderText.Text = "";
-                            _anyGroupDisplayed = false;
 
                             foreach (var task in _backgroundTasks.ToList())
                                 if (task.IsCompleted) { task.Dispose(); _backgroundTasks.Remove(task); }
@@ -1644,9 +1639,10 @@ _ = Task.WhenAll(iconTasks);
                     });
 
                     if (settings.UseGrayscaleIcon) {
+                        string closingId = _groupFilter, closingIcon = iconGroup;
                         var task = Task.Run(async () => {
                             try {
-                                await TaskbarManager.UpdateTaskbarShortcutIcon(_groupFilter, iconGroup);
+                                await TaskbarManager.UpdateTaskbarShortcutIcon(closingId, closingIcon);
                                 if (!string.IsNullOrEmpty(_iconWithBackgroundPath)) {
                                     IconHelper.RemoveBackgroundIcon(_iconWithBackgroundPath);
                                     _iconWithBackgroundPath = null;
