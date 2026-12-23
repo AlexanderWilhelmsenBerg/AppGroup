@@ -79,6 +79,55 @@ public sealed class GroupStoreTests : IDisposable
     private static PersistedGroupItem Item(string args) =>
         new(NewStableId(), @"Z:\missing.exe", "App", args, "icon.png", @"Z:\cwd", true, "launch", null, "app!id");
 
+    private static PersistedGroupItem Link(string childId) =>
+        new(NewStableId(), $"AppGroup-{childId}.lnk", "", "", "", "", false, "subgroup", childId, null);
+
+    [Fact]
+    public void SubgroupPickerKeepsSameNameChoicesSeparateThroughRenameAndRecreation()
+    {
+        string first = NewStableId(), second = NewStableId(), parent = NewStableId();
+        Store.Save(first, null, CreateGroup("Work"), [Item("A")]);
+        var other = CreateGroup("Work");
+        other["groupIcon"] = "second.ico";
+        Store.Save(second, null, other, [Item("B")]);
+        var choices = SubgroupChoice.ForParent(Store.Read(), parent);
+        Assert.Equal(new[] { first, second }, choices.Select(c => c.Id));
+        Assert.NotEqual(choices[0].Detail, choices[1].Detail);
+        Assert.Equal("second.ico", choices[1].Icon);
+
+        var link = Link(choices[1].Id);
+        Store.Save(parent, null, CreateGroup("Parent"), [link]);
+        Store.Change(root => RenameGroup(root, second, "Renamed"));
+        var root = Store.Read();
+        Assert.Equal("Renamed", SubgroupChoice.ForParent(root, parent).Single(c => c.Id == second).Name);
+        Assert.Equal(second, RequireGroup(root, parent)["items"]![0]!["subgroupId"]!.GetValue<string>());
+        Store.Delete(second, RequireGroup(root, second));
+        Store.Save(NewStableId(), null, CreateGroup("Renamed"), []);
+        Store.Save(parent, RequireGroup(Store.Read(), parent), CreateGroup("Parent renamed"), [link]);
+        var saved = RequireGroup(Store.Read(), parent)["items"]![0]!.AsObject();
+        Assert.Equal(link.Id, Id(saved));
+        Assert.Equal(second, saved["subgroupId"]!.GetValue<string>());
+        Assert.Null(FindGroupByStableId(Store.Read(), second));
+    }
+
+    [Fact]
+    public void PickerExcludesSelfAndAncestorsAndSaveRechecksLinksUnderLock()
+    {
+        string parent = NewStableId(), child = NewStableId(), other = NewStableId();
+        Store.Save(parent, null, CreateGroup("Parent"), []);
+        Assert.Empty(SubgroupChoice.ForParent(Store.Read(), parent));
+        Store.Save(child, null, CreateGroup("Child"), []);
+        Store.Save(other, null, CreateGroup("Other"), [Link(child)]);
+        var snapshot = RequireGroup(Store.Read(), parent);
+        Assert.Equal(2, SubgroupChoice.ForParent(Store.Read(), parent).Count);
+        Store.Save(child, RequireGroup(Store.Read(), child), CreateGroup("Child"), [Link(parent)]);
+        Assert.Empty(SubgroupChoice.ForParent(Store.Read(), parent.ToUpperInvariant()));
+        var before = File.ReadAllBytes(Config);
+        foreach (string target in new[] { parent, child, other, NewStableId() })
+            Assert.Throws<InvalidOperationException>(() => Store.Save(parent, snapshot, snapshot, [Link(target)]));
+        Assert.Equal(before, File.ReadAllBytes(Config));
+    }
+
     [Fact]
     public void SaveEditReorderDuplicateAndDeleteUseIdsEvenWhenTargetsAreMissing()
     {

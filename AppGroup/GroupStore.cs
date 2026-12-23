@@ -112,11 +112,20 @@ internal sealed class GroupStore(string filePath, Func<string, string?>? localSh
             }
 
             var originals = GetItems(group).OfType<JsonObject>().ToDictionary(Id);
+            HashSet<string>? eligible = null;
             var ordered = new JsonArray();
             foreach (var entry in items)
             {
                 var item = originals.TryGetValue(entry.Id, out var prior)
                     ? prior.DeepClone().AsObject() : new JsonObject();
+                // Recheck new links under the write lock. An existing broken link must remain editable.
+                if (entry.SubgroupId is string child &&
+                    !string.Equals(child, prior?["subgroupId"]?.GetValue<string>(), StringComparison.OrdinalIgnoreCase))
+                {
+                    eligible ??= SubgroupChoice.EligibleIds(root, id);
+                    if (!eligible.Contains(child))
+                        throw new InvalidOperationException("The subgroup was deleted or would create a loop. Remove the item and choose another subgroup.");
+                }
                 item["id"] = entry.Id;
                 item["target"] = entry.Target;
                 item["displayName"] = entry.DisplayName;

@@ -1170,6 +1170,7 @@ namespace AppGroup {
         }
 
         private async Task LoadGridItems(IReadOnlyList<PathData> persistedItems) {
+            var groups = _groups;
             var items = await Task.Run(() => {
                 var result = new List<PopupItem>();
                 foreach (PathData properties in persistedItems) {
@@ -1178,6 +1179,12 @@ namespace AppGroup {
                         ? properties.DisplayName
                         : GetDisplayNameBackground(path);
                     string? customIconPath = !string.IsNullOrEmpty(properties.Icon) ? properties.Icon : null;
+                    if (properties.SubgroupId is string childId) {
+                        groups.TryGetValue(childId, out var child);
+                        if (string.IsNullOrWhiteSpace(properties.DisplayName))
+                            tooltip = child?.GroupName ?? "Missing subgroup";
+                        customIconPath ??= child?.GroupIcon;
+                    }
                         var popupItem = new PopupItem {
                         ItemId = properties.Id,
                         Path = path,

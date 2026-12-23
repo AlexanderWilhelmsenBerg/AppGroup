@@ -371,6 +371,44 @@
             }
             private void BrowseFilesClick(object sender, RoutedEventArgs e) => BrowseFiles();
 
+            private void SubgroupList_SelectionChanged(object sender, SelectionChangedEventArgs e) {
+                SubgroupDialog.IsPrimaryButtonEnabled = SubgroupList.SelectedItem is SubgroupChoice;
+            }
+
+            private async void AddSubgroup_Click(object sender, RoutedEventArgs e) {
+                if (string.IsNullOrEmpty(_stableGroupId) || !_editLock.Wait(0)) return;
+                try {
+                    var choices = SubgroupChoice.ForParent(JsonConfigHelper.ReadCurrentRoot(), _stableGroupId);
+                    if (choices.Count == 0) {
+                        await ShowDialog("No available subgroups",
+                            "Save another group first. This group and any groups that contain it cannot be added here.");
+                        return;
+                    }
+
+                    SubgroupDialog.XamlRoot ??= Content.XamlRoot;
+                    SubgroupList.ItemsSource = choices;
+                    SubgroupList.SelectedIndex = -1;
+                    if (await SubgroupDialog.ShowAsync() != ContentDialogResult.Primary ||
+                        SubgroupList.SelectedItem is not SubgroupChoice child) return;
+
+                    ExeFiles.Add(new ExeFileModel {
+                        Type = "subgroup",
+                        SubgroupId = child.Id,
+                        FileName = child.Name,
+                        FilePath = JsonConfigHelper.GetGroupShortcutPath(child.Id),
+                        Icon = child.Icon
+                    });
+                    RefreshListViewState();
+                }
+                catch (Exception ex) {
+                    await ShowDialog("Cannot add subgroup", ex.Message);
+                }
+                finally {
+                    SubgroupList.ItemsSource = null;
+                    _editLock.Release();
+                }
+            }
+
       
             // Fix: extracted shared list-view refresh logic to avoid duplication and bugs
             private void RefreshListViewState() {
@@ -457,7 +495,10 @@
                     ResetUIToDefaults();
                     if (groupId is null) return;
                     _stableGroupId = "";
-                    var groupNode = GroupStore.RequireGroup(JsonConfigHelper.ReadCurrentRoot(), groupId);
+                    var root = JsonConfigHelper.ReadCurrentRoot();
+                    var groupNode = GroupStore.RequireGroup(root, groupId);
+                    var groups = AppGroupConfigSchema.EnumerateGroups(root).ToDictionary(
+                        pair => GroupStore.Id(pair.Value), pair => pair.Value, StringComparer.OrdinalIgnoreCase);
                     _snapshot = groupNode;
                     string gName = groupNode["groupName"]?.GetValue<string>() ?? string.Empty;
                     string stableGroupId = groupNode["id"]?.GetValue<string>() ?? string.Empty;
@@ -543,6 +584,15 @@
                             ?? item["args"]?.GetValue<string>()
                             ?? string.Empty;
                         string? icon = item["icon"]?.GetValue<string>();
+                        string? subgroupId = item["subgroupId"]?.GetValue<string>();
+                        string fileName = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(filePath) : displayName;
+                        if (subgroupId != null) {
+                            groups.TryGetValue(subgroupId, out var child);
+                            if (string.IsNullOrWhiteSpace(displayName))
+                                fileName = child?["groupName"]?.GetValue<string>() ?? "Missing subgroup";
+                            if (string.IsNullOrWhiteSpace(icon))
+                                icon = child?["groupIcon"]?.GetValue<string>();
+                        }
                         bool targetExists = !string.IsNullOrWhiteSpace(filePath) &&
                             (File.Exists(filePath) || Directory.Exists(filePath));
                         if (!File.Exists(icon) && targetExists) {
@@ -555,7 +605,7 @@
                         }
                             ExeFiles.Add(new ExeFileModel {
                                 ItemId = itemId,
-                                FileName = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(filePath) : displayName,
+                                FileName = fileName,
                                 Icon = icon,
                                 FilePath = filePath,
                                 Tooltip = displayName,
@@ -564,7 +614,7 @@
                                 WorkingDirectory = item["workingDirectory"]?.GetValue<string>() ?? string.Empty,
                                 RunAsAdministrator = item["runAsAdministrator"]?.GetValue<bool>() ?? false,
                                 Type = item["type"]?.GetValue<string>() ?? "launch",
-                                SubgroupId = item["subgroupId"]?.GetValue<string>(),
+                                SubgroupId = subgroupId,
                                 AppIdentity = item["appIdentity"]?.GetValue<string>()
                             });
                     }

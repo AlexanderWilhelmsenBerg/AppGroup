@@ -20,6 +20,7 @@
     <Compile Include="..\..\AppGroup\StableIdentity.cs" Link="StableIdentity.cs" />
     <Compile Include="..\..\AppGroup\GroupActivation.cs" Link="GroupActivation.cs" />
     <Compile Include="..\..\AppGroup\GroupStore.cs" Link="GroupStore.cs" />
+    <Compile Include="..\..\AppGroup\SubgroupChoice.cs" Link="SubgroupChoice.cs" />
     <Compile Include="..\..\AppGroup\GroupImport.cs" Link="GroupImport.cs" />
     <Compile Include="..\..\AppGroup\GroupArchive.cs" Link="GroupArchive.cs" />
     <Compile Include="..\..\AppGroup\PersistedGroupItem.cs" Link="PersistedGroupItem.cs" />

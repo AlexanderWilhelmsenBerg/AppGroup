@@ -13,6 +13,29 @@
     </Window.SystemBackdrop>
 
     <Grid>
+        <ContentDialog x:Name="SubgroupDialog" Title="Add subgroup"
+                       PrimaryButtonText="Add" IsPrimaryButtonEnabled="False"
+                       CloseButtonText="Cancel" DefaultButton="Primary">
+            <ListView x:Name="SubgroupList" SelectionMode="Single" MaxHeight="320"
+                      AutomationProperties.Name="Saved groups" SelectionChanged="SubgroupList_SelectionChanged">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="local:SubgroupChoice">
+                        <Grid ColumnSpacing="12" Padding="0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="32"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Image Source="{x:Bind Icon}" Width="32" Height="32"/>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </ContentDialog>
         <ContentDialog x:Name="EditItemDialog">
             <ContentDialog.Resources>
                 <Thickness x:Key="ContentDialogPadding">0,0,0,-5</Thickness>
@@ -421,11 +444,14 @@ CornerRadius="5">
                             <FontIcon Glyph="&#xe9e9;" FontSize="15"/>
                         </Button>
 
-                        <Button Click="BrowseFilesClick" Padding="10" Margin="0,5,0,5" 
+                        <Button Click="BrowseFilesClick" Padding="10" Margin="0,5,0,5"
+                                ToolTipService.ToolTip="Add files" AutomationProperties.Name="Add files"
         Background="Transparent" BorderThickness="0" Grid.Column="2">
                            
                             <FontIcon Glyph="&#xe710;" FontSize="15"/>
                         </Button>
+                        <Button Grid.Column="3" Margin="6,5,0,5" Content="Add subgroup"
+                                Click="AddSubgroup_Click"/>
                     </Grid>
 
                     <Grid Grid.Row="2" Margin="10,0,10,10" Background="{ThemeResource CardBackgroundFillColorDefault}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Padding="1" CornerRadius="5">
