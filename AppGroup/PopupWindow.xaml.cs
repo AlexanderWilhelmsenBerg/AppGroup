@@ -58,15 +58,15 @@ namespace AppGroup {
 
     public class PopupItem : INotifyPropertyChanged {
         public required string ItemId { get; init; }
-        public string Path { get; set; }
-        public string Name { get; set; }
-        public string ToolTip { get; set; }
-        public string Args { get; set; }
-        public string IconPath { get; set; }
-        public string CustomIconPath { get; set; }
+        public string Path { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string ToolTip { get; set; } = "";
+        public string Args { get; set; } = "";
+        public string? IconPath { get; set; }
+        public string? CustomIconPath { get; set; }
 
-        private BitmapImage _icon;
-        public BitmapImage Icon {
+        private BitmapImage? _icon;
+        public BitmapImage? Icon {
             get => _icon;
             set {
                 if (_icon != value) {
@@ -77,7 +77,7 @@ namespace AppGroup {
         }
         public event PropertyChangedEventHandler? PropertyChanged;
         public bool IsSubgroup { get; set; }
-        public string SubgroupName { get; set; }
+        public string SubgroupName { get; set; } = "";
         public string WorkingDirectory { get; set; } = string.Empty;
         public bool RunAsAdministrator { get; set; }
         public string Type { get; set; } = "launch";
@@ -98,8 +98,6 @@ namespace AppGroup {
         private bool _hasBeenLoaded = false;
 
         private IntPtr _hwnd;
-        private IntPtr _oldWndProc;
-        private NativeMethods.WndProcDelegate _newWndProc;
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions {
             PropertyNameCaseInsensitive = true,
@@ -109,31 +107,31 @@ namespace AppGroup {
         private readonly Dictionary<int, EditGroupWindow> _openEditWindows = new Dictionary<int, EditGroupWindow>();
         private readonly WindowHelper _windowHelper;    
         private ObservableCollection<PopupItem> PopupItems = new ObservableCollection<PopupItem>();
-        private Dictionary<string, GroupData> _groups;
-        private GridView _gridView;
-        private PopupItem _clickedItem;
-        internal string _groupFilter = null;
+        private Dictionary<string, GroupData> _groups = new();
+        private GridView? _gridView;
+        private PopupItem? _clickedItem;
+        internal string _groupFilter;
         private NativeMethods.POINT? _receivedCursorPos;
         private JsonObject _snapshot = new();
         private bool _anyGroupDisplayed;
-        private DataTemplate _itemTemplate;
-        private DataTemplate _itemTemplateWithLabel;
-        private DataTemplate _itemTemplateHorizontalLabel;
-        private ItemsPanelTemplate _panelTemplate;
-        private ItemsPanelTemplate _panelTemplateWithLabel;
-        private ItemsPanelTemplate _panelTemplateHorizontalLabel;
+        private DataTemplate? _itemTemplate;
+        private DataTemplate? _itemTemplateWithLabel;
+        private DataTemplate? _itemTemplateHorizontalLabel;
+        private ItemsPanelTemplate? _panelTemplate;
+        private ItemsPanelTemplate? _panelTemplateWithLabel;
+        private ItemsPanelTemplate? _panelTemplateHorizontalLabel;
         private string _sortMode = "Manual";
         private bool _showLabels = false;
         private int _labelSize = DEFAULT_LABEL_SIZE;
         private string _labelPosition = DEFAULT_LABEL_POSITION;
         private int _currentColumns = 1;
 
-        private string _originalIconPath;
-        private string _iconWithBackgroundPath;
-        private string iconGroup;
-        private static string _cachedAppFolderPath;
-        private static string _cachedLastOpenPath;
-        private UISettings _uiSettings;
+        private string? _originalIconPath;
+        private string? _iconWithBackgroundPath;
+        private string iconGroup = "";
+        private static string? _cachedAppFolderPath;
+        private static string? _cachedLastOpenPath;
+        private UISettings? _uiSettings;
         private bool _isUISettingsSubscribed = false;
 
         
@@ -141,11 +139,11 @@ namespace AppGroup {
         private readonly List<Task> _backgroundTasks = new List<Task>();
 
         private bool useFileMode = false;
-        private NativeMethods.SubclassProc _subclassProc;
+        private NativeMethods.SubclassProc? _subclassProc;
         private const int SUBCLASS_ID = 1;
         private readonly Dictionary<string, PopupWindow> _openSubPopups = new Dictionary<string, PopupWindow>();
         private PopupWindow? _parentPopup = null;
-        private Storyboard _entranceStoryboard;
+        private Storyboard? _entranceStoryboard;
         private bool _entranceStarted = false;  
         private bool _wasLaunchedFromTaskbar = false;
 
@@ -154,14 +152,14 @@ namespace AppGroup {
         private bool _isClosing = false;
         private readonly CancellationTokenSource _windowCts = new CancellationTokenSource();
         private static readonly SemaphoreSlim _iconLoadSemaphore = new SemaphoreSlim(6, 6);
-        private static BitmapImage _placeholderIcon;
+        private static BitmapImage? _placeholderIcon;
 
         private static NativeMethods.POINT _lastClickPos;
         private static IntPtr _mouseHookHandle;
-        private static NativeMethods.LowLevelMouseProc _mouseHookProc;
+        private static NativeMethods.LowLevelMouseProc? _mouseHookProc;
 
 
-        public PopupWindow(string groupFilter = null) {
+        public PopupWindow(string groupFilter) {
             InitializeComponent();
 
             if (_mouseHookHandle == IntPtr.Zero) {
@@ -499,10 +497,9 @@ namespace AppGroup {
         private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, IntPtr dwRefData) {
             if (msg == NativeMethods.WM_COPYDATA) {
                 try {
-                    NativeMethods.COPYDATASTRUCT cds = (NativeMethods.COPYDATASTRUCT)Marshal.PtrToStructure(
-                        lParam, typeof(NativeMethods.COPYDATASTRUCT));
+                    NativeMethods.COPYDATASTRUCT cds = Marshal.PtrToStructure<NativeMethods.COPYDATASTRUCT>(lParam);
                     if (cds.dwData == (IntPtr)100) {
-                        string raw = Marshal.PtrToStringUni(cds.lpData);
+                        string raw = Marshal.PtrToStringUni(cds.lpData) ?? "";
                         string groupName = raw;
                         NativeMethods.POINT? parsedClickPos = null;
 
@@ -531,7 +528,7 @@ namespace AppGroup {
 
         private void UpdateMainGridBackground(UISettings uiSettings) {
             var settings = SettingsHelper.GetCurrentSettings();
-            string popupTheme = settings?.PopupTheme ?? "WindowsMode";
+            string popupTheme = settings.PopupTheme ?? "WindowsMode";
 
             // Accent color only applies to WindowsMode (it's a Windows/taskbar-level setting)
             if (popupTheme == "WindowsMode"
@@ -569,7 +566,7 @@ namespace AppGroup {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key != null) {
-                object value = key.GetValue("SystemUsesLightTheme");
+                object? value = key.GetValue("SystemUsesLightTheme");
                 bool isLight = value != null && (int)value == 1;
                 return isLight ? ElementTheme.Light : ElementTheme.Dark;
             }
@@ -581,7 +578,7 @@ namespace AppGroup {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key != null) {
-                object value = key.GetValue("AppsUseLightTheme");
+                object? value = key.GetValue("AppsUseLightTheme");
                 bool isLight = value != null && (int)value == 1;
                 return isLight ? ElementTheme.Light : ElementTheme.Dark;
             }
@@ -592,7 +589,7 @@ namespace AppGroup {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key != null) {
-                object value = key.GetValue("ColorPrevalence");
+                object? value = key.GetValue("ColorPrevalence");
                 if (value != null && (int)value == 1) return true;
             }
             return false;
@@ -747,8 +744,8 @@ namespace AppGroup {
                 }
 
                 bool useHorizontalLabels = _showLabels && _labelPosition == "Right";
-                DataTemplate selectedItemTemplate;
-                ItemsPanelTemplate selectedPanelTemplate;
+                DataTemplate? selectedItemTemplate;
+                ItemsPanelTemplate? selectedPanelTemplate;
 
                 if (useHorizontalLabels) {
                     selectedItemTemplate = _itemTemplateHorizontalLabel;
@@ -1072,7 +1069,6 @@ namespace AppGroup {
             }
         }
 
-        private string _currentGridIconPath;
 
         private Task<string> CreateGridIconFromReorder(string id, int gridSize) {
             var gridItems = PopupItems.Take(gridSize * gridSize).Select(item => new ExeFileModel {
@@ -1185,7 +1181,7 @@ namespace AppGroup {
                     string tooltip = !string.IsNullOrEmpty(properties.DisplayName)
                         ? properties.DisplayName
                         : GetDisplayNameBackground(path);
-                    string customIconPath = !string.IsNullOrEmpty(properties.Icon) ? properties.Icon : null;
+                    string? customIconPath = !string.IsNullOrEmpty(properties.Icon) ? properties.Icon : null;
                         var popupItem = new PopupItem {
                         ItemId = properties.Id,
                         Path = path,
@@ -1275,8 +1271,8 @@ _ = Task.WhenAll(iconTasks);
                 if (token.IsCancellationRequested) return;
 
                 // Resolve icon file path (background thread work)
-                string iconPath;
-                string customIcon = string.IsNullOrWhiteSpace(item.CustomIconPath) ? null : item.CustomIconPath;
+                string? iconPath;
+                string? customIcon = string.IsNullOrWhiteSpace(item.CustomIconPath) ? null : item.CustomIconPath;
                 if (customIcon != null && File.Exists(customIcon)) {
                     iconPath = customIcon;
                 }
@@ -1328,7 +1324,7 @@ _ = Task.WhenAll(iconTasks);
         }
        
 
-        private System.Threading.Timer _focusTimer = null;
+        private System.Threading.Timer? _focusTimer = null;
         private DateTime _lastSubPopupOpenTime = DateTime.MinValue;
 
         //private void OpenSubPopup(string groupName) {
@@ -1461,7 +1457,7 @@ _ = Task.WhenAll(iconTasks);
             old?.Dispose();
 
             var windowCts = _windowCts; // capture so callback doesn't touch disposed object
-            System.Threading.Timer newTimer = null;
+            System.Threading.Timer? newTimer = null;
             newTimer = new System.Threading.Timer(_ => {
                 if (windowCts.IsCancellationRequested) { newTimer?.Dispose(); return; }
                 if ((DateTime.Now - _lastSubPopupOpenTime).TotalMilliseconds < 400) return;
@@ -1623,7 +1619,7 @@ _ = Task.WhenAll(iconTasks);
                             foreach (var task in _backgroundTasks.ToList())
                                 if (task.IsCompleted) { task.Dispose(); _backgroundTasks.Remove(task); }
 
-                            _groups = null;
+                            _groups = new();
                             _snapshot = new();
                             _clickedItem = null;
                             _gridView = null;
@@ -1704,7 +1700,7 @@ _ = Task.WhenAll(iconTasks);
                     _isUISettingsSubscribed = true;
                 }
 
-                UpdateMainGridBackground(_uiSettings);
+                if (_uiSettings != null) UpdateMainGridBackground(_uiSettings);
 
                 if (_openSubPopups.Count > 0 &&
                     (DateTime.Now - _lastSubPopupOpenTime).TotalMilliseconds > 400) {
@@ -1761,9 +1757,9 @@ _ = Task.WhenAll(iconTasks);
 
         private void TryRunAsAdmin(string path, string args) {
             try {
-                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                Type? shellType = Type.GetTypeFromProgID("Shell.Application");
                 if (shellType == null) throw new InvalidOperationException("Shell.Application COM object not found.");
-                dynamic shell = Activator.CreateInstance(shellType);
+                dynamic shell = Activator.CreateInstance(shellType) ?? throw new InvalidOperationException("Shell unavailable.");
                 shell.ShellExecute(path, args, "", "runas", 1);
             }
             catch (Exception ex) {
@@ -1774,7 +1770,7 @@ _ = Task.WhenAll(iconTasks);
 
         private void OpenFileLocation(string path) {
             try {
-                string directory = Path.GetDirectoryName(path);
+                string? directory = Path.GetDirectoryName(path);
                 if (Directory.Exists(directory))
                     System.Diagnostics.Process.Start("explorer.exe", directory);
                 else

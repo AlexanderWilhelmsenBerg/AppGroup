@@ -47,7 +47,7 @@
             private string? tempIcon;           // Fix: field is now properly assigned in LoadGroupDataAsync
             private string? groupName;
             private string _stableGroupId = string.Empty;
-            private FileSystemWatcher fileWatcher;
+            private FileSystemWatcher? fileWatcher;
             private ExeFileModel? CurrentItem { get; set; }
             private string? originalItemIconPath = null;
             private bool _isLoadingData = false;  // Fix: guard against concurrent loads
@@ -56,7 +56,7 @@
             private const string DEFAULT_LABEL_POSITION = "Bottom";
         private const string DEFAULT_SORT_MODE = "Manual";
         private IntPtr _hwnd;
-            private NativeMethods.SubclassProc _subclassProc;
+            private NativeMethods.SubclassProc? _subclassProc;
             private const int SUBCLASS_ID = 3;
             private bool _wasHidden = true;
       
@@ -114,11 +114,10 @@
             private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, IntPtr dwRefData) {
                 if (msg == NativeMethods.WM_COPYDATA) {
                     try {
-                        NativeMethods.COPYDATASTRUCT cds = (NativeMethods.COPYDATASTRUCT)Marshal.PtrToStructure(
-                            lParam, typeof(NativeMethods.COPYDATASTRUCT));
+                        NativeMethods.COPYDATASTRUCT cds = Marshal.PtrToStructure<NativeMethods.COPYDATASTRUCT>(lParam);
 
                         if (cds.dwData == (IntPtr)100) {
-                            string command = Marshal.PtrToStringUni(cds.lpData);
+                            string command = Marshal.PtrToStringUni(cds.lpData) ?? "";
 
                             if (command.StartsWith("__SHOW_EDIT__|")) {
                                 string[] parts = command.Split('|');
@@ -141,8 +140,8 @@
                 return NativeMethods.DefSubclassProc(hWnd, msg, wParam, lParam);
             }
 
-            private async void EditGroupWindow_SizeChanged(object sender, WindowSizeChangedEventArgs args) {
-                await HideAllDialogsAsync();
+            private void EditGroupWindow_SizeChanged(object sender, WindowSizeChangedEventArgs args) {
+                HideAllDialogs();
             }
 
             private int GetRefreshIntervalMs(IntPtr hWnd) {
@@ -274,7 +273,7 @@
 
             private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args) {
                 args.Cancel = true;
-                await HideAllDialogsAsync();
+                HideAllDialogs();
 
                 // Fix: do NOT set GroupId = -1 here — it can race with ongoing LoadGroupDataAsync
                 NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPos);
@@ -289,7 +288,7 @@
                 this.AppWindow.IsShownInSwitchers = false;
             }
 
-            private async Task HideAllDialogsAsync() {
+            private void HideAllDialogs() {
                 var dialogs = FindVisualChildren<ContentDialog>(this.Content);
                 foreach (var dialog in dialogs) {
                     if (dialog.Visibility == Visibility.Visible)
@@ -297,7 +296,7 @@
                 }
             }
 
-            private static IEnumerable<T> FindVisualChildren<T>(DependencyObject depObj) where T : DependencyObject {
+            private static IEnumerable<T> FindVisualChildren<T>(DependencyObject? depObj) where T : DependencyObject {
                 if (depObj != null) {
                     for (int i = 0; i < VisualTreeHelper.GetChildrenCount(depObj); i++) {
                         DependencyObject child = VisualTreeHelper.GetChild(depObj, i);
@@ -321,7 +320,7 @@
                     : DataPackageOperation.None;
             }
 
-            private async void ExeListView_DragEnter(object sender, DragEventArgs e) {
+            private void ExeListView_DragEnter(object sender, DragEventArgs e) {
                 try {
                     e.AcceptedOperation = e.DataView.Contains(StandardDataFormats.StorageItems)
                         ? DataPackageOperation.Copy | DataPackageOperation.Link
@@ -344,7 +343,7 @@
 
                                 string resolvedPath = file.Path;
                                 var (type, child) = JsonConfigHelper.ClassifyTarget(resolvedPath);
-                                string icon;
+                                string? icon;
                                 if (file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase))
                                     icon = await IconHelper.GetUrlFileIconAsync(resolvedPath);
                                 else
@@ -634,7 +633,7 @@
                 try {
                         IconHelper iconHelper = new IconHelper();
                         selectedIconPath = await iconHelper.CreateGridIconAsync(
-                            selectedItems, selectedSize, IconPreviewImage, IconPreviewBorder);
+                            selectedItems, selectedSize, IconPreviewImage, IconPreviewBorder) ?? "";
                     }
                     catch (Exception ex) {
                         ShowErrorDialog("Error creating grid icon", ex.Message);
@@ -691,7 +690,7 @@
                     if (file != null) {
                         selectedIconPath = file.Path;
                         BitmapImage bitmapImage = new BitmapImage();
-                        string iconPath;
+                        string? iconPath;
 
                         if (file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase)) {
                             iconPath = await IconHelper.GetUrlFileIconAsync(file.Path);
@@ -738,7 +737,7 @@
 
                 foreach (var file in files) {
                     // After
-                    string icon;
+                    string? icon;
                     if (file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase))
                         icon = await IconHelper.GetUrlFileIconAsync(file.Path);
                     else if (file.FileType.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) {
@@ -851,7 +850,7 @@
                         ItemIconPreview.Source = new BitmapImage(new Uri(originalItemIconPath));
                     }
                     else if (CurrentItem != null) {
-                        string originalIcon = await IconCache.GetIconPathAsync(CurrentItem.FilePath);
+                        string? originalIcon = await IconCache.GetIconPathAsync(CurrentItem.FilePath);
                         if (!string.IsNullOrEmpty(originalIcon)) {
                             selectedItemIconPath = originalIcon;
                             originalItemIconPath = originalIcon;
@@ -944,7 +943,7 @@
                         File.Copy(selectedIconPath, icoFilePath, true);
                     }
                     else if (originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
-                        string extractedPngPath = await IconCache.GetIconPathAsync(selectedIconPath);
+                        string? extractedPngPath = await IconCache.GetIconPathAsync(selectedIconPath);
                         if (string.IsNullOrEmpty(extractedPngPath)) {
                             await ShowDialog("Error", "Failed to extract icon from EXE file.");
                             return;
@@ -982,7 +981,7 @@
 
                     bool showLabels = ShowLabels.IsOn;
                     int labelSize = LabelSizeComboBox.SelectedItem != null
-                        ? int.Parse(LabelSizeComboBox.SelectedItem.ToString()) : DEFAULT_LABEL_SIZE;
+                        ? Convert.ToInt32(LabelSizeComboBox.SelectedItem) : DEFAULT_LABEL_SIZE;
                     string labelPosition = LabelPositionComboBox.SelectedItem?.ToString() ?? DEFAULT_LABEL_POSITION;
                     var edited = new JsonObject {
                         ["groupName"] = newGroupName, ["groupHeader"] = groupHeader, ["groupIcon"] = icoFilePath,
@@ -1021,7 +1020,7 @@
 
             private string GetOldGroupName() => groupName ?? "";
             private string? selectedItemIconPath = null;
-            private string currentGroupPath = null;
+            private string? currentGroupPath;
 
             private async void BrowseItemIcon_Click(object sender, RoutedEventArgs e) {
                 var picker = new FileOpenPicker();

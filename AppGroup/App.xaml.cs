@@ -21,7 +21,6 @@ namespace AppGroup {
         private PopupWindow? popupWindow;
         private EditGroupWindow? editWindow;
 
-        private nint hWnd;
         private bool useFileMode = false;
 
         public App() {
@@ -496,7 +495,7 @@ namespace AppGroup {
             ApplyThemeToWindow(editWindow, theme);
         }
 
-        private void ApplyThemeToWindow(Window window, ElementTheme theme) {
+        private void ApplyThemeToWindow(Window? window, ElementTheme theme) {
             if (window == null) return;
 
             if (window.Content is FrameworkElement root) {

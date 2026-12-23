@@ -22,7 +22,7 @@ namespace AppGroup {
     public class IconHelper {
         private static readonly System.Net.Http.HttpClient _httpClient =
     new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        //public static async Task<string> GetUrlFileIconAsync(string filePath) {
+        //public static async Task<string?> GetUrlFileIconAsync(string filePath) {
         //    try {
         //        // Read all lines from the .url file
         //        var lines = await File.ReadAllLinesAsync(filePath);
@@ -51,7 +51,7 @@ namespace AppGroup {
 
 
 
-        public static async Task<string> GetUrlFileIconAsync(string filePath) {
+        public static async Task<string?> GetUrlFileIconAsync(string filePath) {
             try {
                 var lines = await File.ReadAllLinesAsync(filePath);
                 var iconLine = lines.FirstOrDefault(l => l.StartsWith("IconFile=", StringComparison.OrdinalIgnoreCase));
@@ -62,7 +62,7 @@ namespace AppGroup {
                     if (Uri.TryCreate(iconPath, UriKind.Absolute, out var uri) &&
                         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)) {
                         // Remote icon (e.g. https://www.google.com/favicon.ico)
-                        string downloaded = await DownloadAndCacheRemoteIconAsync(iconPath);
+                        string? downloaded = await DownloadAndCacheRemoteIconAsync(iconPath);
                         if (!string.IsNullOrEmpty(downloaded))
                             return downloaded;
                     }
@@ -79,7 +79,7 @@ namespace AppGroup {
             return "ms-appx:///Assets/default-icon.png";
         }
 
-        private static async Task<string> DownloadAndCacheRemoteIconAsync(string url) {
+        private static async Task<string?> DownloadAndCacheRemoteIconAsync(string url) {
             try {
                 string cacheKey = "url_" + Math.Abs(url.GetHashCode());
                 string outputDir = Path.Combine(
@@ -102,7 +102,7 @@ namespace AppGroup {
                 }
 
                 using (var ms = new MemoryStream(data)) {
-                    System.Drawing.Bitmap bitmap = null;
+                    System.Drawing.Bitmap? bitmap = null;
 
                     // favicon.ico is often actually a PNG/GIF despite the extension — try generic image decode first
                     try {
@@ -144,7 +144,7 @@ namespace AppGroup {
             }
 
             string[] possibleExtensions = { ".png", ".jpg", ".jpeg" };
-            string directory = Path.GetDirectoryName(icoFilePath);
+            string directory = Path.GetDirectoryName(icoFilePath) ?? "";
             string filenameWithoutExtension = Path.GetFileNameWithoutExtension(icoFilePath);
 
             foreach (string ext in possibleExtensions) {
@@ -161,13 +161,13 @@ namespace AppGroup {
         /// Creates a copy of the icon file with _bg suffix for backup purposes
         /// The actual background addition will be handled by a modified version of your CreateGridIconAsync
         /// </summary>
-        public static async Task<string> PrepareIconWithBackgroundAsync(string originalIconPath) {
+        public static Task<string> PrepareIconWithBackgroundAsync(string originalIconPath) {
             try {
                 if (string.IsNullOrEmpty(originalIconPath) || !File.Exists(originalIconPath)) {
-                    return originalIconPath;
+                    return Task.FromResult(originalIconPath);
                 }
 
-                string directory = Path.GetDirectoryName(originalIconPath);
+                string directory = Path.GetDirectoryName(originalIconPath) ?? "";
                 string filenameWithoutExtension = Path.GetFileNameWithoutExtension(originalIconPath);
                 string extension = Path.GetExtension(originalIconPath);
 
@@ -177,11 +177,11 @@ namespace AppGroup {
                 // For now, just copy the original file - we'll add background in CreateSingleIconWithBackground
                 File.Copy(originalIconPath, newIconPath, true);
 
-                return newIconPath;
+                return Task.FromResult(newIconPath);
             }
             catch (Exception ex) {
                 Console.WriteLine($"Error preparing icon with background: {ex.Message}");
-                return originalIconPath;
+                return Task.FromResult(originalIconPath);
             }
         }
 
@@ -242,7 +242,7 @@ namespace AppGroup {
                     return originalIconPath;
                 }
 
-                string directory = Path.GetDirectoryName(originalIconPath);
+                string directory = Path.GetDirectoryName(originalIconPath) ?? "";
                 string filenameWithoutExtension = Path.GetFileNameWithoutExtension(originalIconPath);
 
                 Console.WriteLine($"Converting PNG to B&W: {originalIconPath}");
@@ -314,7 +314,7 @@ namespace AppGroup {
                     borderColor = System.Drawing.Color.White;
                 }
 
-                string directory = Path.GetDirectoryName(originalIconPath);
+                string directory = Path.GetDirectoryName(originalIconPath) ?? "";
                 string filenameWithoutExtension = Path.GetFileNameWithoutExtension(originalIconPath);
 
                 Console.WriteLine($"Adding bottom border to PNG: {originalIconPath}");
@@ -397,18 +397,18 @@ namespace AppGroup {
         //
         // Option 2 - Add black bottom border (15px):
         // string blackBorderIconPath = await CreateIconWithBottomBorderAsync("C:\\path\\to\\icon.png", System.Drawing.Color.Black, 15);
-        private static async Task<Bitmap> ExtractWindowsAppIconAsync(string shortcutPath, string outputDirectory) {
+        private static Bitmap? ExtractWindowsAppIcon(string shortcutPath, string outputDirectory) {
             try {
                 // Get the shortcut target using Shell COM objects
-                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                Type? shellType = Type.GetTypeFromProgID("Shell.Application");
                 if (shellType == null) return null;
 
-                dynamic shell = Activator.CreateInstance(shellType);
+                dynamic shell = Activator.CreateInstance(shellType ?? throw new InvalidOperationException("Shell unavailable.")) ?? throw new InvalidOperationException("Cannot create shell.");
                 dynamic folder = shell.Namespace(Path.GetDirectoryName(shortcutPath));
                 dynamic shortcutItem = folder.ParseName(Path.GetFileName(shortcutPath));
 
                 // Find the "Link target" property
-                string linkTarget = null;
+                string? linkTarget = null;
                 for (int i = 0; i < 500; i++) {
                     string propertyName = folder.GetDetailsOf(null, i);
                     if (propertyName == "Link target") {
@@ -428,7 +428,7 @@ namespace AppGroup {
                 IEnumerable<Windows.ApplicationModel.Package> packages = packageManager.FindPackagesForUser("");
 
                 // Find the package that matches the app name
-                Windows.ApplicationModel.Package appPackage = packages.FirstOrDefault(p => p.Id.Name.StartsWith(appName, StringComparison.OrdinalIgnoreCase));
+                Windows.ApplicationModel.Package? appPackage = packages.FirstOrDefault(p => p.Id.Name.StartsWith(appName, StringComparison.OrdinalIgnoreCase));
                 if (appPackage == null) return null;
 
                 string installPath = appPackage.InstalledLocation.Path;
@@ -445,11 +445,11 @@ namespace AppGroup {
                 nsManager.AddNamespace("ns", "http://schemas.microsoft.com/appx/manifest/foundation/windows10");
 
                 // Get logo path from manifest
-                XmlNode logoNode = manifest.SelectSingleNode("/ns:Package/ns:Properties/ns:Logo", nsManager);
+                XmlNode? logoNode = manifest.SelectSingleNode("/ns:Package/ns:Properties/ns:Logo", nsManager);
                 if (logoNode == null) return null;
 
                 string logoPath = logoNode.InnerText;
-                string logoDir = Path.Combine(installPath, Path.GetDirectoryName(logoPath));
+                string logoDir = Path.Combine(installPath, Path.GetDirectoryName(logoPath) ?? "");
 
                 if (!Directory.Exists(logoDir)) return null;
 
@@ -459,7 +459,7 @@ namespace AppGroup {
 
         };
 
-                string highestResLogoPath = null;
+                string? highestResLogoPath = null;
                 long highestSize = 0;
 
                 foreach (string pattern in logoPatterns) {
@@ -494,7 +494,7 @@ namespace AppGroup {
         /// <summary>
         /// Resizes and crops an image to a square with the specified size
         /// </summary>
-        private static Bitmap ResizeAndCropImageToSquare(Bitmap originalImage, int size, float zoomFactor = 1.3f) {
+        private static Bitmap? ResizeAndCropImageToSquare(Bitmap originalImage, int size, float zoomFactor = 1.3f) {
             try {
                 // Create a new square bitmap
                 Bitmap resizedImage = new Bitmap(size, size);
@@ -535,7 +535,7 @@ namespace AppGroup {
                 return null;
             }
         }
-        public static async Task<string> ExtractFolderIconAndSaveAsync(string folderPath, string outputDirectory, TimeSpan? timeout = null) {
+        public static async Task<string?> ExtractFolderIconAndSaveAsync(string folderPath, string outputDirectory, TimeSpan? timeout = null) {
             timeout ??= TimeSpan.FromSeconds(3);
             if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath)) {
                 Debug.WriteLine($"Folder does not exist: {folderPath}");
@@ -546,7 +546,7 @@ namespace AppGroup {
                 using var cts = new CancellationTokenSource(timeout.Value);
                 return await Task.Run(() => {
                     try {
-                        Bitmap iconBitmap = null;
+                        Bitmap? iconBitmap = null;
 
                         var thread = new System.Threading.Thread(() => {
                             NativeMethods.CoInitializeEx(IntPtr.Zero, NativeMethods.COINIT_APARTMENTTHREADED);
@@ -597,7 +597,7 @@ namespace AppGroup {
                 return null;
             }
         }
-        public static async Task<string> ExtractIconAndSaveAsync(string filePath, string outputDirectory, TimeSpan? timeout = null) {
+        public static async Task<string?> ExtractIconAndSaveAsync(string filePath, string outputDirectory, TimeSpan? timeout = null) {
             timeout ??= TimeSpan.FromSeconds(3);
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) {
                 Debug.WriteLine($"File does not exist: {filePath}");
@@ -623,11 +623,11 @@ namespace AppGroup {
 
 
                 using var cancellationTokenSource = new CancellationTokenSource(timeout.Value);
-                return await Task.Run(async () => {
+                return await Task.Run(() => {
                     try {
-                        Bitmap iconBitmap = null;
+                        Bitmap? iconBitmap = null;
                         if (Path.GetExtension(filePath).ToLower() == ".lnk") {
-                            iconBitmap = await ExtractWindowsAppIconAsync(filePath, outputDirectory);
+                            iconBitmap = ExtractWindowsAppIcon(filePath, outputDirectory);
 
                             if (iconBitmap == null) {
                                 dynamic shell = Microsoft.VisualBasic.Interaction.CreateObject("WScript.Shell");
@@ -646,8 +646,8 @@ namespace AppGroup {
                                     iconBitmap = ExtractIconWithoutArrow(targetPath);
                                 }
                                 if (iconBitmap == null) {
-                                    Icon icon = Icon.ExtractAssociatedIcon(filePath);
-                                    iconBitmap = icon.ToBitmap();
+                                    using Icon? icon = Icon.ExtractAssociatedIcon(filePath);
+                                    iconBitmap = icon?.ToBitmap();
                                 }
                             }
                         }
@@ -694,8 +694,8 @@ namespace AppGroup {
 
 
             try {
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                dynamic shell = Activator.CreateInstance(shellType);
+                Type? shellType = Type.GetTypeFromProgID("WScript.Shell");
+                dynamic shell = Activator.CreateInstance(shellType ?? throw new InvalidOperationException("Shell unavailable.")) ?? throw new InvalidOperationException("Cannot create shell.");
                 var shortcut = shell.CreateShortcut(lnkPath);
                 string target = shortcut.TargetPath;
                 return File.Exists(target) ? target : lnkPath;
@@ -745,7 +745,7 @@ namespace AppGroup {
 
 
 
-        public static async Task<BitmapImage> ExtractIconFastAsync(string filePath, DispatcherQueue dispatcher) {
+        public static async Task<BitmapImage?> ExtractIconFastAsync(string filePath, DispatcherQueue dispatcher) {
             if (!File.Exists(filePath)) return null;
 
             if (Path.GetExtension(filePath).ToLower() == ".lnk") {
@@ -761,7 +761,7 @@ namespace AppGroup {
                             icon.ToBitmap().Save(stream, ImageFormat.Png);
                             stream.Position = 0;
 
-                            BitmapImage bitmapImage = null;
+                            BitmapImage? bitmapImage = null;
                             var resetEvent = new ManualResetEvent(false);
 
                             dispatcher.TryEnqueue(() => {
@@ -787,7 +787,7 @@ namespace AppGroup {
                 }
             });
         }
-        public static async Task<BitmapImage> ExtractLnkIconWithoutArrowAsync(string lnkPath, DispatcherQueue dispatcher) {
+        public static async Task<BitmapImage?> ExtractLnkIconWithoutArrowAsync(string lnkPath, DispatcherQueue dispatcher) {
             return await Task.Run(() => {
                 try {
                     dynamic shell = Microsoft.VisualBasic.Interaction.CreateObject("WScript.Shell");
@@ -828,7 +828,7 @@ namespace AppGroup {
             });
         }
 
-        private static Bitmap ExtractSpecificIcon(string iconPath, int iconIndex) {
+        private static Bitmap? ExtractSpecificIcon(string iconPath, int iconIndex) {
             try {
                 IntPtr[] hIcons = new IntPtr[1];
                 uint iconCount = NativeMethods.ExtractIconEx(iconPath, iconIndex, hIcons, null, 1);
@@ -849,9 +849,9 @@ namespace AppGroup {
             }
         }
 
-        private static Bitmap ExtractIconWithoutArrow(string targetPath) {
+        private static Bitmap? ExtractIconWithoutArrow(string targetPath) {
             try {
-                Bitmap result = null;
+                Bitmap? result = null;
 
                 // SHGetImageList requires STA — force it
                 var thread = new System.Threading.Thread(() => {
@@ -887,14 +887,14 @@ namespace AppGroup {
             }
         }
 
-        private static BitmapImage CreateBitmapImageFromBitmap(Bitmap bitmap, DispatcherQueue dispatcher) {
+        private static BitmapImage? CreateBitmapImageFromBitmap(Bitmap bitmap, DispatcherQueue dispatcher) {
             if (bitmap == null) return null;
 
             using (var stream = new MemoryStream()) {
                 bitmap.Save(stream, ImageFormat.Png);
                 stream.Position = 0;
 
-                BitmapImage bitmapImage = null;
+                BitmapImage? bitmapImage = null;
                 var resetEvent = new ManualResetEvent(false);
 
                 dispatcher.TryEnqueue(() => {
@@ -914,7 +914,7 @@ namespace AppGroup {
             }
         }
 
-        public static async Task<BitmapImage> ExtractIconFromFileAsync(string filePath, DispatcherQueue dispatcher) {
+        public static async Task<BitmapImage?> ExtractIconFromFileAsync(string filePath, DispatcherQueue dispatcher) {
             try {
                 if (!System.IO.File.Exists(filePath)) {
                     Debug.WriteLine($"File not found: {filePath}");
@@ -941,7 +941,7 @@ namespace AppGroup {
                             bitmap.Save(stream, ImageFormat.Png);
                             stream.Position = 0;
 
-                            BitmapImage bitmapImage = null;
+                            BitmapImage? bitmapImage = null;
 
                             var resetEvent = new ManualResetEvent(false);
 
@@ -988,7 +988,7 @@ namespace AppGroup {
             }
 
             try {
-                string tempIconPath = null;
+                string? tempIconPath = null;
 
                 // If the source file is an .exe, extract the icon first
                 if (Path.GetExtension(sourcePath).Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
@@ -1096,7 +1096,7 @@ namespace AppGroup {
                 var tempBorder = new Border();
 
                 // Reuse CreateGridIconAsync to ensure identical positioning
-                string tempGridIconPath = await CreateGridIconAsync(
+                string? tempGridIconPath = await CreateGridIconAsync(
                     gridItems,
                     gridSize,
                     tempImage,
@@ -1126,7 +1126,7 @@ namespace AppGroup {
                 try {
                     File.Delete(tempGridIconPath);
                     // Also clean up temp directory if it exists
-                    string tempDir = Path.GetDirectoryName(tempGridIconPath);
+                    string? tempDir = Path.GetDirectoryName(tempGridIconPath);
                     if (Directory.Exists(tempDir) && Directory.GetFiles(tempDir).Length == 0) {
                         Directory.Delete(tempDir);
                     }
@@ -1147,7 +1147,7 @@ namespace AppGroup {
                 throw;
             }
         }
-        public static Bitmap ExtractJumboIcon(string filePath) {
+        public static Bitmap? ExtractJumboIcon(string filePath) {
             try {
                 var shfi = new NativeMethods.SHFILEINFO();
                 var result = NativeMethods.SHGetFileInfo(
@@ -1192,7 +1192,7 @@ namespace AppGroup {
             }
         }
 
-        public static async Task<string> GetLnkIconAsync(string lnkPath) {
+        public static async Task<string?> GetLnkIconAsync(string lnkPath) {
             return await Task.Run(() => {
                 try {
                     var shell = new WshShell();
@@ -1213,7 +1213,7 @@ namespace AppGroup {
 
 
                         // Not cached yet — extract and store under target's cache key
-                        Bitmap result = null;
+                        Bitmap? result = null;
                         var thread = new System.Threading.Thread(() => {
                             NativeMethods.CoInitializeEx(IntPtr.Zero, NativeMethods.COINIT_APARTMENTTHREADED);
                             try {
@@ -1248,7 +1248,7 @@ namespace AppGroup {
                             return cachedPath;
 
 
-                        Bitmap result = null;
+                        Bitmap? result = null;
                         var thread = new System.Threading.Thread(() => {
                             NativeMethods.CoInitializeEx(IntPtr.Zero, NativeMethods.COINIT_APARTMENTTHREADED);
                             try {
@@ -1297,7 +1297,8 @@ namespace AppGroup {
         private static string ResolveLnkViaShellLink(string lnkPath) {
             try {
                 var shellLinkType = Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046"));
-                dynamic shellLink = Activator.CreateInstance(shellLinkType);
+                if (shellLinkType == null) return string.Empty;
+                dynamic shellLink = Activator.CreateInstance(shellLinkType) ?? throw new InvalidOperationException("Shell link unavailable.");
                 var persistFile = (System.Runtime.InteropServices.ComTypes.IPersistFile)shellLink;
                 persistFile.Load(lnkPath, 0);
 
@@ -1313,7 +1314,7 @@ namespace AppGroup {
             }
         }
 
-        public async Task<string> CreateGridIconAsync(List<ExeFileModel> selectedItems, int selectedSize, Image iconPreviewImage, Border iconPreviewBorder) {
+        public async Task<string?> CreateGridIconAsync(List<ExeFileModel> selectedItems, int selectedSize, Image iconPreviewImage, Border iconPreviewBorder) {
             try {
                 if (selectedItems == null || selectedSize <= 0) {
                     throw new ArgumentException("Invalid selected items or grid size.");
@@ -1343,7 +1344,7 @@ namespace AppGroup {
 
                         for (int i = 0; i < selectedItems.Count; i++) {
                             var item = selectedItems[i];
-                            string iconPath = !string.IsNullOrEmpty(item.IconPath) ? item.IconPath : item.Icon;
+                            string? iconPath = !string.IsNullOrEmpty(item.IconPath) ? item.IconPath : item.Icon;
                             string filePath = item.FilePath;
 
                             int x, y;
@@ -1358,7 +1359,7 @@ namespace AppGroup {
                                 y = row * cellSize;
                             }
 
-                            System.Drawing.Bitmap iconBitmap = null;
+                            System.Drawing.Bitmap? iconBitmap = null;
 
                             // 1. Prefer the already-resolved icon path (handles .url correctly,
                             //    since it was resolved via GetUrlFileIconAsync earlier in the pipeline)
@@ -1374,7 +1375,7 @@ namespace AppGroup {
                             // 2. Fallback: cached PNG for the source file (correct size, but
                             //    re-extracts from filePath itself — wrong for .url files)
                             if (iconBitmap == null && !string.IsNullOrEmpty(filePath) && File.Exists(filePath)) {
-                                string cachedPath = await IconCache.GetIconPathAsync(filePath);
+                                string? cachedPath = await IconCache.GetIconPathAsync(filePath);
                                 if (!string.IsNullOrEmpty(cachedPath) && File.Exists(cachedPath)) {
                                     iconBitmap = new System.Drawing.Bitmap(cachedPath);
                                 }
@@ -1422,7 +1423,7 @@ namespace AppGroup {
                 return null;
             }
         }
-        //public async Task<string> CreateGridIconAsync(List<ExeFileModel> selectedItems, int selectedSize, Image iconPreviewImage, Border iconPreviewBorder) {
+        //public async Task<string?> CreateGridIconAsync(List<ExeFileModel> selectedItems, int selectedSize, Image iconPreviewImage, Border iconPreviewBorder) {
         //    try {
         //        if (selectedItems == null || selectedSize <= 0) {
         //            throw new ArgumentException("Invalid selected items or grid size.");
@@ -1452,7 +1453,7 @@ namespace AppGroup {
 
         //                for (int i = 0; i < selectedItems.Count; i++) {
         //                    var item = selectedItems[i];
-        //                    string iconPath = !string.IsNullOrEmpty(item.IconPath) ? item.IconPath : item.Icon;
+        //                    string? iconPath = !string.IsNullOrEmpty(item.IconPath) ? item.IconPath : item.Icon;
         //                    string filePath = item.FilePath;
 
         //                    int x, y;
@@ -1467,7 +1468,7 @@ namespace AppGroup {
         //                        y = row * cellSize;
         //                    }
 
-        //                    System.Drawing.Bitmap iconBitmap = null;
+        //                    System.Drawing.Bitmap? iconBitmap = null;
 
         //                    // 1. Always try cached PNG first (already correct size)
         //                    if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath)) {

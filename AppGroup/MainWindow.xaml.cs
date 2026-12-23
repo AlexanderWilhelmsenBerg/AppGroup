@@ -65,9 +65,8 @@ namespace AppGroup {
         private readonly Dictionary<int, EditGroupWindow> _openEditWindows = new Dictionary<int, EditGroupWindow>();
         private BackupHelper _backupHelper;
         private ObservableCollection<GroupItem> GroupItems;
-        private FileSystemWatcher _fileWatcher;
+        private FileSystemWatcher? _fileWatcher;
         private readonly object _loadLock = new object();
-        private string tempIcon;
         private readonly IconHelper _iconHelper;
         private DispatcherTimer debounceTimer;
 
@@ -77,10 +76,9 @@ namespace AppGroup {
         private SupportDialogHelper _supportDialogHelper;
         private bool _isReordering = false;
         private IntPtr _hwnd;
-        private NativeMethods.SubclassProc _subclassProc;
+        private NativeMethods.SubclassProc? _subclassProc;
         private const int SUBCLASS_ID = 2;
         private bool _wasHidden = false;
-        private CancellationTokenSource _dragCleanupCts;
 
         private readonly CancellationTokenSource _windowCloseCts = new CancellationTokenSource();
         private bool _isIconDragging = false;
@@ -190,10 +188,9 @@ namespace AppGroup {
         private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, IntPtr dwRefData) {
             if (msg == NativeMethods.WM_COPYDATA) {
                 try {
-                    NativeMethods.COPYDATASTRUCT cds = (NativeMethods.COPYDATASTRUCT)Marshal.PtrToStructure(
-                        lParam, typeof(NativeMethods.COPYDATASTRUCT));
+                    NativeMethods.COPYDATASTRUCT cds = Marshal.PtrToStructure<NativeMethods.COPYDATASTRUCT>(lParam);
                     if (cds.dwData == (IntPtr)100) {
-                        string command = Marshal.PtrToStringUni(cds.lpData);
+                        string command = Marshal.PtrToStringUni(cds.lpData) ?? "";
                         if (command == "__SHOW_MAIN__") {
                             DispatcherQueue.TryEnqueue(() => {
                                 NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_RESTORE);
@@ -294,7 +291,7 @@ namespace AppGroup {
             debounceTimer.Start();
         }
 
-        private void FilterGroups(object sender, object e) {
+        private void FilterGroups(object? sender, object e) {
             debounceTimer.Stop();
             string searchQuery = SearchTextBox.Text.ToLower();
             var filteredGroups = GroupItems.Where(g => g.GroupName.ToLower().Contains(searchQuery)).ToList();
@@ -344,7 +341,7 @@ namespace AppGroup {
 
         private void SetupFileWatcher() {
             string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-            string directoryPath = Path.GetDirectoryName(jsonFilePath);
+            string directoryPath = Path.GetDirectoryName(jsonFilePath) ?? AppPaths.BaseDataPath;
             string fileName = Path.GetFileName(jsonFilePath);
 
             _fileWatcher = new FileSystemWatcher(directoryPath, fileName) {
@@ -506,7 +503,7 @@ namespace AppGroup {
             return groupItem;
         }
        
-        private async Task<string> ReGenerateIconAsync(string filePath, string outputDirectory) {
+        private async Task<string?> ReGenerateIconAsync(string filePath, string outputDirectory) {
             try {
                 if (IconCache.TryGetCachedPath(filePath, out _)) {
                     // Entry exists and PNG is on disk — no eviction needed
@@ -516,7 +513,7 @@ namespace AppGroup {
                     IconCache.InvalidateEntry(filePath);
                 }
 
-                string regeneratedIconPath = await IconCache.GetIconPathAsync(filePath);
+                string? regeneratedIconPath = await IconCache.GetIconPathAsync(filePath);
                 if (!string.IsNullOrEmpty(regeneratedIconPath) && File.Exists(regeneratedIconPath))
                     return regeneratedIconPath;
             }

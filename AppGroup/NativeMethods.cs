@@ -258,7 +258,7 @@ public const int COINIT_APARTMENTTHREADED = 0x2;
             public IntPtr hIcon;
             public IntPtr hCursor;
             public IntPtr hbrBackground;
-            [MarshalAs(UnmanagedType.LPWStr)] public string lpszMenuName;
+            [MarshalAs(UnmanagedType.LPWStr)] public string? lpszMenuName;
             [MarshalAs(UnmanagedType.LPWStr)] public string lpszClassName;
             public IntPtr hIconSm;
         }
@@ -403,7 +403,7 @@ public const int COINIT_APARTMENTTHREADED = 0x2;
             IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern IntPtr FindWindow(string? lpClassName, string lpWindowName);
+        public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
 
         [DllImport("user32.dll")]
         public static extern IntPtr FindWindowEx(
@@ -566,7 +566,7 @@ public const int COINIT_APARTMENTTHREADED = 0x2;
         #region P/Invoke — kernel32.dll
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-        public static extern IntPtr GetModuleHandle(string lpModuleName);
+        public static extern IntPtr GetModuleHandle(string? lpModuleName);
 
         [DllImport("kernel32.dll")]
         public static extern uint GetCurrentThreadId();
@@ -616,7 +616,7 @@ public const int COINIT_APARTMENTTHREADED = 0x2;
         [DllImport("shell32.dll", CharSet = CharSet.Auto)]
         public static extern uint ExtractIconEx(
             string szFileName, int nIconIndex,
-            IntPtr[] phiconLarge, IntPtr[] phiconSmall, uint nIcons);
+            IntPtr[] phiconLarge, IntPtr[]? phiconSmall, uint nIcons);
 
         [DllImport("shell32.dll")]
         public static extern IntPtr SHGetFileInfo(

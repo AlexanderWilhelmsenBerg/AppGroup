@@ -25,7 +25,7 @@ namespace AppGroup {
         }
 
 
-        private static AppSettings _currentSettings;
+        private static AppSettings _currentSettings = new();
 
         public static async Task<AppSettings> LoadSettingsAsync() {
             try {
@@ -39,13 +39,13 @@ namespace AppGroup {
                 }
 
                 // Apply startup setting if this is the first time loading
-                await EnsureStartupSettingIsApplied();
+                EnsureStartupSettingIsApplied();
             }
             catch (Exception ex) {
                 System.Diagnostics.Debug.WriteLine($"Error loading settings: {ex.Message}");
                 _currentSettings = new AppSettings();
                 // Even if loading failed, try to apply default startup setting
-                await EnsureStartupSettingIsApplied();
+                EnsureStartupSettingIsApplied();
             }
 
             return _currentSettings;
@@ -54,7 +54,7 @@ namespace AppGroup {
         /// <summary>
         /// Ensures that the startup registry setting matches the configured setting
         /// </summary>
-        private static async Task EnsureStartupSettingIsApplied() {
+        private static void EnsureStartupSettingIsApplied() {
             try {
                 bool isInRegistry = IsInStartupRegistry();
 
@@ -77,10 +77,10 @@ namespace AppGroup {
 
         public static void AddToStartup() {
             try {
-                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                string exePath = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable.");
                 string startupCommand = $"\"{exePath}\" --silent";
 
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(STARTUP_REGISTRY_KEY, true)) {
+                using (RegistryKey? key = Registry.CurrentUser.OpenSubKey(STARTUP_REGISTRY_KEY, true)) {
                     if (key != null) {
                         key.SetValue(APP_NAME, startupCommand, RegistryValueKind.String);
                         System.Diagnostics.Debug.WriteLine($"Added to startup: {startupCommand}");
@@ -95,7 +95,7 @@ namespace AppGroup {
 
         public static void RemoveFromStartup() {
             try {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(STARTUP_REGISTRY_KEY, true)) {
+                using (RegistryKey? key = Registry.CurrentUser.OpenSubKey(STARTUP_REGISTRY_KEY, true)) {
                     if (key != null) {
                         if (key.GetValue(APP_NAME) != null) {
                             key.DeleteValue(APP_NAME, false);
@@ -112,9 +112,9 @@ namespace AppGroup {
 
         public static bool IsInStartupRegistry() {
             try {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(STARTUP_REGISTRY_KEY, false)) {
+                using (RegistryKey? key = Registry.CurrentUser.OpenSubKey(STARTUP_REGISTRY_KEY, false)) {
                     if (key != null) {
-                        object value = key.GetValue(APP_NAME);
+                        object? value = key.GetValue(APP_NAME);
                         return value != null;
                     }
                 }
@@ -127,7 +127,7 @@ namespace AppGroup {
 
         public static async Task SaveSettingsAsync(AppSettings settings) {
             try {
-                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+                Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath) ?? AppPaths.BaseDataPath);
 
                 var options = new JsonSerializerOptions {
                     WriteIndented = true

@@ -60,7 +60,7 @@ namespace AppGroup {
                     }
                     else {
                         try {
-                            string cached = Path.GetExtension(filePath).Equals(".url", StringComparison.OrdinalIgnoreCase)
+                            string? cached = Path.GetExtension(filePath).Equals(".url", StringComparison.OrdinalIgnoreCase)
                                 ? await IconHelper.GetUrlFileIconAsync(filePath)
                                 : await IconCache.GetIconPathAsync(filePath);
                             if (!string.IsNullOrEmpty(cached) && File.Exists(cached))
@@ -108,7 +108,7 @@ namespace AppGroup {
             var root = new DirectoryInfo(rootFolder.Path);
 
             // Variant 1: root/config
-            DirectoryInfo config = root.GetDirectories("config", SearchOption.TopDirectoryOnly)
+            DirectoryInfo? config = root.GetDirectories("config", SearchOption.TopDirectoryOnly)
                                        .FirstOrDefault();
 
             // Variant 2: root/*/config (any single subdirectory)

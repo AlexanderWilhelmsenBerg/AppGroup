@@ -19,9 +19,7 @@ namespace AppGroup {
         private SystemBackdropConfiguration? _configurationSource;
         private MicaBackdrop? _micaBackdrop;
         private DesktopAcrylicController? _acrylicController;
-        private bool _micaEnabled;
-        private bool _extendContent;
-        private bool _canMaximize;
+        private bool _micaEnabled = false;
         private bool _centerWindow;
         private int _minWidth = 0;
         private int _minHeight = 0;
@@ -44,6 +42,7 @@ namespace AppGroup {
 
         private const int WM_GETMINMAXINFO = 0x0024;
 
+        [StructLayout(LayoutKind.Sequential)]
         private struct MINMAXINFO {
             public System.Drawing.Point ptReserved;
             public System.Drawing.Point ptMaxSize;
@@ -326,7 +325,7 @@ namespace AppGroup {
 
         private int WindowSubClass(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, uint dwRefData) {
             if (uMsg == WM_GETMINMAXINFO) {
-                MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(lParam, typeof(MINMAXINFO));
+                MINMAXINFO mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
                 mmi.ptMinTrackSize.X = _minWidth;
                 mmi.ptMinTrackSize.Y = _minHeight;
 
