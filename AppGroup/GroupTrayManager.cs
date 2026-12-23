@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 
@@ -13,7 +14,7 @@ namespace AppGroup
         private static IntPtr _hwnd = IntPtr.Zero;
         private static NativeMethods.WndProcDelegate? _wndProcDelegate;
         private static IntPtr _hMenu = IntPtr.Zero;
-        private static int _menuActiveGroupSlot = -1;
+        private static int _nextTrayId;
 
         private static readonly Dictionary<int, TrayGroup> _icons = new();
         private const uint WM_GROUPTRAY = NativeMethods.WM_TRAYICON + 1;
@@ -28,13 +29,8 @@ namespace AppGroup
                 EnsureWindow();
                 HashSet<int> incoming = new();
 
-                foreach ((string slotText, JsonObject group) in AppGroupConfigSchema.EnumerateGroups(root))
+                foreach ((_, JsonObject group) in AppGroupConfigSchema.EnumerateGroups(root))
                 {
-                    if (!int.TryParse(slotText, out int slot))
-                    {
-                        continue;
-                    }
-
                     string stableId = group["id"]?.GetValue<string>() ?? string.Empty;
                     string groupName = group["groupName"]?.GetValue<string>() ?? string.Empty;
                     string groupIcon = group["groupIcon"]?.GetValue<string>() ?? string.Empty;
@@ -44,6 +40,7 @@ namespace AppGroup
                         continue;
                     }
 
+                    int slot = _icons.Values.FirstOrDefault(g => g.StableId == stableId)?.Slot ?? ++_nextTrayId;
                     incoming.Add(slot);
                     AddGroup(new TrayGroup(slot, stableId, groupName, groupIcon));
                 }
@@ -226,8 +223,7 @@ namespace AppGroup
 
                 if (mouseMessage == 0x0205)
                 {
-                    _menuActiveGroupSlot = slot;
-                    ShowContextMenu();
+                    ShowContextMenu(slot);
                 }
                 return IntPtr.Zero;
             }
@@ -235,7 +231,7 @@ namespace AppGroup
             return NativeMethods.DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
-        private static void ShowContextMenu()
+        private static void ShowContextMenu(int slot)
         {
             if (_hMenu != IntPtr.Zero)
             {
@@ -253,7 +249,7 @@ namespace AppGroup
                 point.X, point.Y, 0, _hwnd, IntPtr.Zero);
             NativeMethods.PostMessage(_hwnd, NativeMethods.WM_NULL, IntPtr.Zero, IntPtr.Zero);
 
-            if (!_icons.TryGetValue(_menuActiveGroupSlot, out TrayGroup? group))
+            if (!_icons.TryGetValue(slot, out TrayGroup? group))
             {
                 return;
             }

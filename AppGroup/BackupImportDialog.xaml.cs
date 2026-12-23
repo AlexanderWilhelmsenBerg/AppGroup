@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -11,6 +11,7 @@ namespace AppGroup
     {
         public string GroupId { get; set; } = string.Empty;
         public string GroupName { get; set; } = string.Empty;
+        public string Details { get; set; } = "";
         public int ShortcutCount { get; set; }
         public string? GroupIcon { get; set; }
         public List<string> PathIcons { get; set; } = new();
@@ -46,8 +47,8 @@ namespace AppGroup
 
         public BackupImportDialog(List<BackupGroupPreviewItem> items)
         {
-            InitializeComponent();
             _items = new ObservableCollection<BackupGroupPreviewItem>(items);
+            InitializeComponent();
             foreach (BackupGroupPreviewItem item in _items)
             {
                 item.PropertyChanged += (_, eventArgs) =>

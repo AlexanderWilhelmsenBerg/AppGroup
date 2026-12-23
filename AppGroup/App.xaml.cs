@@ -1,4 +1,4 @@
-
+﻿
 
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -77,12 +77,12 @@ namespace AppGroup {
                 if (cmdArgs.Length > 1) {
                     string command = cmdArgs[1];
 
-                    if (command == "EditGroupWindow") {
+                    if (Program.InitialEditId is not null) {
                         ShowEditWindow();
                         HideMainWindow();
                         HidePopupWindow();
                     }
-                    else if (command != "LaunchAll") {
+                    else if (Program.InitialStableGroupId is string groupSelector) {
                         HideMainWindow();
                         HideEditWindow();
 
@@ -92,7 +92,6 @@ namespace AppGroup {
                         // Send group name first, then show
                         IntPtr popupHWnd = popupWindow?.GetWindowHandle() ?? IntPtr.Zero;
                         if (popupHWnd != IntPtr.Zero) {
-                            string groupSelector = Program.InitialStableGroupId ?? command;
                             NativeMethods.SendString(popupHWnd, $"{groupSelector}|{Program.InitialClickPos.X},{Program.InitialClickPos.Y}");
                             NativeMethods.ForceForegroundWindow(popupHWnd);
                         }
@@ -211,7 +210,7 @@ namespace AppGroup {
                         string[] cmdArgs = Environment.GetCommandLineArgs();
                         if (cmdArgs.Length > 1) {
                             string command = cmdArgs[1];
-                            NativeMethods.SendString(hWnd, command);
+                            if (Program.InitialStableGroupId is string id) NativeMethods.SendString(hWnd, id);
                         }
                         NativeMethods.ShowWindow(hWnd, NativeMethods.SW_SHOW);
 
@@ -243,7 +242,7 @@ namespace AppGroup {
 
 
 
-                editWindow = new EditGroupWindow(-1);
+                editWindow = new EditGroupWindow(Program.InitialEditId);
                 editWindow.InitializeComponent();
 
                 // Create MainWindow
@@ -267,9 +266,10 @@ namespace AppGroup {
                         string lastGroup = File.Exists(lastOpenPath)
                             ? File.ReadAllText(lastOpenPath).Trim() : "";
 
-                        if (!string.IsNullOrEmpty(lastGroup)) {
+                        if (Program.InitialStableGroupId is null && AppGroupConfigSchema.ValidId(lastGroup)) {
                             popupWindow.DispatcherQueue.TryEnqueue(async () => {
-                                popupWindow._groupFilter = lastGroup;  // make _groupFilter internal
+                                if (popupWindow._groupFilter != "Popup Window") return;
+                                popupWindow._groupFilter = lastGroup;
                                 await popupWindow.PreloadLastGroupAsync();
                             });
                         }

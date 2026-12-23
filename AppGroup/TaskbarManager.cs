@@ -1,4 +1,4 @@
-using IWshRuntimeLibrary;
+﻿using IWshRuntimeLibrary;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -104,7 +104,6 @@ namespace AppGroup
                             shortcut.IconLocation = iconPath;
                             shortcut.Save();
                             TryRefreshTaskbarWithoutRestartAsync();
-                            return;
                         }
                         catch (Exception ex)
                         {
@@ -124,19 +123,6 @@ namespace AppGroup
                     Console.WriteLine($"Error updating taskbar shortcut: {ex.Message}");
                 }
             });
-        }
-
-        public static async Task UpdateTaskbarShortcutIcon(string oldGroupName, string newGroupName, string iconPath)
-        {
-            try
-            {
-                string stableId = JsonConfigHelper.ResolveStableGroupId(oldGroupName, allowLegacyName: true);
-                await UpdateTaskbarShortcutIcon(stableId, oldGroupName, newGroupName, iconPath);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"Legacy taskbar shortcut update could not resolve '{oldGroupName}': {ex.Message}");
-            }
         }
 
         public static void UpdateTaskbarShortcutIconAsync(string stableGroupId, string iconPath)
@@ -230,41 +216,14 @@ namespace AppGroup
 
         private static bool ShortcutMatches(IWshShortcut shortcut, string stableGroupId, string? legacyGroupName)
         {
-            string arguments = shortcut.Arguments ?? string.Empty;
-            if (ContainsStableGroupId(arguments, stableGroupId))
-            {
-                return true;
-            }
-
-            if (!string.IsNullOrWhiteSpace(legacyGroupName) &&
-                (string.Equals(arguments.Trim().Trim('"'), legacyGroupName, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(shortcut.Description, $"{legacyGroupName} - AppGroup Shortcut", StringComparison.OrdinalIgnoreCase)))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        private static bool ContainsStableGroupId(string arguments, string stableGroupId)
-        {
-            string trimmed = arguments.Trim();
-            if (string.Equals(trimmed.Trim('"'), stableGroupId, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (trimmed.StartsWith("--group=", StringComparison.OrdinalIgnoreCase))
-            {
-                return string.Equals(trimmed[8..].Trim().Trim('"'), stableGroupId, StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (trimmed.StartsWith("--group ", StringComparison.OrdinalIgnoreCase))
-            {
-                return string.Equals(trimmed[8..].Trim().Trim('"'), stableGroupId, StringComparison.OrdinalIgnoreCase);
-            }
-
-            return false;
+            if (!string.Equals(shortcut.TargetPath, GetExecutablePath(), StringComparison.OrdinalIgnoreCase))
+                return false;
+            string arguments = shortcut.Arguments ?? "";
+            if (!arguments.StartsWith("--group", StringComparison.OrdinalIgnoreCase))
+                return !string.IsNullOrWhiteSpace(legacyGroupName) &&
+                    string.Equals(arguments.Trim().Trim('"'), legacyGroupName, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(GroupActivation.ShortcutId(new System.Text.Json.Nodes.JsonObject(), arguments),
+                stableGroupId, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string GetTaskbarPath()

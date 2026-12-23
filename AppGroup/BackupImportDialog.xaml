@@ -67,6 +67,7 @@
                                 <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding GroupName}" FontSize="15" FontWeight="SemiBold"/>
                                     <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Details}" FontSize="11"/>
                                         <ItemsControl ItemsSource="{Binding PathIcons}">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>

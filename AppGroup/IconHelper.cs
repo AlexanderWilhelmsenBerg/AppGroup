@@ -1108,16 +1108,11 @@ namespace AppGroup {
                 }
 
                 // Now copy the generated icon to the proper location for the group
-                string localAppDataPath = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string appDataPath = Path.Combine(localAppDataPath, "AppGroup");
-                string groupsFolder = Path.Combine(appDataPath, "Groups");
-                string groupFolder = Path.Combine(groupsFolder, groupName);
-                string uniqueFolderName = groupName;
-                string uniqueFolderPath = Path.Combine(groupFolder, uniqueFolderName);
-
+                string uniqueFolderPath = Path.Combine(JsonConfigHelper.GetGroupFolderPath(groupName),
+                    "Assets", Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(uniqueFolderPath);
 
-                string iconBaseName = $"{groupName}_{(gridSize == 3 ? "grid3" : "grid")}";
+                string iconBaseName = gridSize == 3 ? "group_grid3" : "group_grid";
                 string finalIcoFilePath = Path.Combine(uniqueFolderPath, $"{iconBaseName}.ico");
                 string finalPngFilePath = Path.Combine(uniqueFolderPath, $"{iconBaseName}.png");
 

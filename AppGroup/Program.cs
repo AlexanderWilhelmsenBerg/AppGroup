@@ -1,11 +1,7 @@
-using Microsoft.UI.Dispatching;
+﻿using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,13 +21,15 @@ namespace AppGroup
             string[] cmdArgs = Environment.GetCommandLineArgs();
             bool isSilent = HasSilentFlag(cmdArgs);
 
+            GroupActivation? activation = null;
             try
             {
-                JsonConfigHelper.EnsureCurrentSchema();
+                var root = JsonConfigHelper.ReadCurrentRoot();
+                if (!isSilent && args.Length > 0) activation = GroupActivation.Parse(root, args);
             }
-            catch (ConfigMigrationException ex)
+            catch (Exception ex)
             {
-                ShowActivationError("AppGroup could not migrate its configuration safely. The original file was left unchanged.\n\n" + ex.Message);
+                ShowActivationError($"Could not open AppGroup. Check appgroups.json and its backup.\n\n{ex.Message}");
                 return;
             }
 
@@ -45,80 +43,35 @@ namespace AppGroup
                 }
             }
 
-            if (!isSilent && cmdArgs.Length > 1)
+            if (activation is not null)
             {
-                string command = cmdArgs[1];
-                IntPtr existingPopupHWnd = NativeMethods.FindWindow(null, "Popup Window");
-                IntPtr existingEditHWnd = NativeMethods.FindWindow(null, "Edit Group");
-                IntPtr existingMainHWnd = NativeMethods.FindWindow(null, "App Group");
-
-                if (string.Equals(command, "EditGroupWindow", StringComparison.OrdinalIgnoreCase))
+                string stableId = activation.Id;
+                InitialStableGroupId = stableId;
+                InitializeJumpListSync(stableId);
+                if (activation.Action == GroupAction.Edit)
                 {
-                    string? stableId = ExtractStableGroupSelector(cmdArgs, allowLegacyName: false);
-                    int groupSlot = ResolveEditSlot(cmdArgs, stableId);
-                    SaveGroupIdToFile(groupSlot.ToString(CultureInfo.InvariantCulture));
-
-                    if (existingEditHWnd != IntPtr.Zero)
-                    {
-                        EditGroupHelper editGroup = new("Edit Group", groupSlot);
-                        editGroup.Activate();
-                        return;
-                    }
-                    if (existingMainHWnd != IntPtr.Zero || existingPopupHWnd != IntPtr.Zero)
-                    {
-                        return;
-                    }
+                    InitialEditId = stableId;
+                    if (EditGroupHelper.Activate(stableId)) return;
                 }
-                else if (string.Equals(command, "LaunchAll", StringComparison.OrdinalIgnoreCase))
+                else if (activation.Action == GroupAction.LaunchAll)
                 {
-                    string? selector = ExtractStableGroupSelector(cmdArgs, allowLegacyName: true);
-                    if (string.IsNullOrWhiteSpace(selector))
-                    {
-                        ShowActivationError("The Launch All command does not identify a valid group.");
-                        return;
-                    }
-
-                    GroupResolution launchResolution = JsonConfigHelper.ResolveGroup(selector, allowLegacyName: true);
-                    if (!TryAcceptResolution(launchResolution, selector, out string stableId))
-                    {
-                        return;
-                    }
-
-                    Task.Run(() => JsonConfigHelper.LaunchAll(stableId));
-                    InitializeJumpListSync(stableId);
+                    JsonConfigHelper.LaunchAll(stableId).GetAwaiter().GetResult();
                     return;
                 }
                 else
                 {
-                    string? selector = ExtractNormalGroupSelector(cmdArgs);
-                    if (string.IsNullOrWhiteSpace(selector))
+                    IntPtr popup = NativeMethods.FindWindow(null, "Popup Window");
+                    if (popup != IntPtr.Zero)
                     {
-                        ShowActivationError("The group shortcut does not contain a valid group identifier.");
-                        return;
-                    }
-
-                    GroupResolution resolution = JsonConfigHelper.ResolveGroup(selector, allowLegacyName: true);
-                    if (!TryAcceptResolution(resolution, selector, out string stableId))
-                    {
-                        return;
-                    }
-
-                    InitialStableGroupId = stableId;
-                    int groupSlot = int.Parse(resolution.Group!.Slot, CultureInfo.InvariantCulture);
-                    SaveGroupIdToFile(groupSlot.ToString(CultureInfo.InvariantCulture));
-
-                    if (existingPopupHWnd != IntPtr.Zero)
-                    {
-                        NativeMethods.SendString(existingPopupHWnd, stableId);
-                        NativeMethods.ForceForegroundWindow(existingPopupHWnd);
-                        InitializeJumpListSync(stableId);
+                        NativeMethods.SendString(popup, stableId);
+                        NativeMethods.ForceForegroundWindow(popup);
                         return;
                     }
                 }
             }
 
             WinRT.ComWrappersSupport.InitializeComWrappers();
-            Application.Start(_ =>
+            Application.Start(p =>
             {
                 DispatcherQueueSynchronizationContext context = new(DispatcherQueue.GetForCurrentThread());
                 SynchronizationContext.SetSynchronizationContext(context);
@@ -126,91 +79,7 @@ namespace AppGroup
             });
         }
 
-        private static bool TryAcceptResolution(GroupResolution resolution, string selector, out string stableId)
-        {
-            stableId = string.Empty;
-            if (resolution.Status == GroupResolutionStatus.Found && resolution.Group is not null)
-            {
-                stableId = resolution.Group.StableId;
-                return true;
-            }
-
-            if (resolution.Status == GroupResolutionStatus.Ambiguous)
-            {
-                ShowActivationError(
-                    $"More than one AppGroup group is named '{selector}'.\n\n" +
-                    "This legacy name-based shortcut is ambiguous and was not opened. Open AppGroup and re-pin the intended group so the shortcut uses its stable ID.");
-            }
-            else
-            {
-                ShowActivationError(
-                    $"AppGroup could not find the group '{selector}'.\n\n" +
-                    "The shortcut may be stale. Open AppGroup and pin the group again.");
-            }
-            return false;
-        }
-
-        private static int ResolveEditSlot(string[] args, string? stableId)
-        {
-            if (!string.IsNullOrWhiteSpace(stableId))
-            {
-                return JsonConfigHelper.FindKeyByStableGroupId(stableId);
-            }
-
-            foreach (string arg in args)
-            {
-                if (arg.StartsWith("--id=", StringComparison.OrdinalIgnoreCase) &&
-                    int.TryParse(arg[5..], NumberStyles.None, CultureInfo.InvariantCulture, out int legacySlot))
-                {
-                    return legacySlot;
-                }
-            }
-
-            throw new KeyNotFoundException("The Edit Group command does not identify an existing group.");
-        }
-
-        private static string? ExtractNormalGroupSelector(string[] args)
-        {
-            string? typed = ExtractStableGroupSelector(args, allowLegacyName: false);
-            if (!string.IsNullOrWhiteSpace(typed))
-            {
-                return typed;
-            }
-
-            if (args.Length > 1 && !args[1].StartsWith("--", StringComparison.Ordinal))
-            {
-                return args[1];
-            }
-
-            return null;
-        }
-
-        private static string? ExtractStableGroupSelector(string[] args, bool allowLegacyName)
-        {
-            for (int index = 1; index < args.Length; index++)
-            {
-                string arg = args[index];
-                if (arg.StartsWith("--group=", StringComparison.OrdinalIgnoreCase))
-                {
-                    return arg[8..].Trim('"');
-                }
-                if (string.Equals(arg, "--group", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
-                {
-                    return args[index + 1].Trim('"');
-                }
-                if (allowLegacyName && arg.StartsWith("--groupName=", StringComparison.OrdinalIgnoreCase))
-                {
-                    return arg[12..].Trim('"');
-                }
-                if (allowLegacyName && arg.StartsWith("--groupId=", StringComparison.OrdinalIgnoreCase) &&
-                    int.TryParse(arg[10..], NumberStyles.None, CultureInfo.InvariantCulture, out int legacySlot))
-                {
-                    string stableId = JsonConfigHelper.FindStableIdByKey(legacySlot);
-                    return string.IsNullOrWhiteSpace(stableId) ? null : stableId;
-                }
-            }
-            return null;
-        }
+        internal static string? InitialEditId { get; private set; }
 
         private static void InitializeJumpListSync(string stableGroupId)
         {
@@ -244,23 +113,9 @@ namespace AppGroup
             }
         }
 
-        private static void SaveGroupIdToFile(string groupId)
-        {
-            try
-            {
-                string filePath = Path.Combine(AppPaths.BaseDataPath, "lastEdit");
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath) ?? AppPaths.BaseDataPath);
-                File.WriteAllText(filePath, groupId);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"Failed to save group ID: {ex.Message}");
-            }
-        }
-
         private static bool HasSilentFlag(string[] args)
         {
-            return args.Any(arg => string.Equals(arg, "--silent", StringComparison.OrdinalIgnoreCase));
+            return args.Length == 2 && string.Equals(args[1], "--silent", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void ShowActivationError(string message)

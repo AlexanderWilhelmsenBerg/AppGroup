@@ -1,7 +1,7 @@
 namespace AppGroup;
 
 public sealed record PersistedGroupItem(
-    string? Id,
+    string Id,
     string Target,
     string DisplayName,
     string Arguments,

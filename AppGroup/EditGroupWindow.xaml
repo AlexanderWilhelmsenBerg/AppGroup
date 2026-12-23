@@ -49,6 +49,7 @@
                                     </Button>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
+                                    <TextBox x:Name="TargetTextBox" Header="Target" PlaceholderText="Application or shortcut path"/>
                                     <StackPanel CornerRadius="5" Padding="5" Background="{ThemeResource CardBackgroundFillColorDefault}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                                         <TextBlock Margin="5,0,0,0" Opacity="0.8" FontSize="12">Title</TextBlock>
                                         <TextBox x:Name="TooltipTextBox" FontWeight="SemiBold" PlaceholderText="Enter Title" BorderBrush="Transparent" Background="Transparent"/>
@@ -344,7 +345,7 @@ CornerRadius="5">
                         </Button>
                     </StackPanel>
                 </Grid>
-                <InfoBar Margin="10,0,10,0" IsOpen="False" Severity="Warning" x:Name="RenameInfoBar" Message="Renaming a group requires 'Force Taskbar Update' or re-pinning to the taskbar."/>
+                <InfoBar Margin="10,0,10,0" IsOpen="False" Severity="Warning" x:Name="RenameInfoBar" Message="Re-pin any older shortcuts that still use the previous name."/>
             </StackPanel>
 
             <Grid Grid.Row="1" Padding="10,10,10,0">

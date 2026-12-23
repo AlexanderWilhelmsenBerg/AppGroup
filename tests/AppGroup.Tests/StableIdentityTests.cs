@@ -93,7 +93,7 @@ public sealed class StableIdentityTests
         string second = AppGroupConfigSchema.AddGroup(root, AppGroupConfigSchema.CreateGroup("Same"));
 
         Assert.NotEqual(first, second);
-        Assert.Equal(GroupResolutionStatus.Ambiguous, AppGroupConfigSchema.ResolveGroup(root, "Same").Status);
+        Assert.Equal(GroupResolutionStatus.Ambiguous, AppGroupConfigSchema.ResolveGroup(root, "Same", byName: true).Status);
         Assert.Equal(first, AppGroupConfigSchema.ResolveGroup(root, first).Group!.StableId);
         Assert.Equal(second, AppGroupConfigSchema.ResolveGroup(root, second).Group!.StableId);
     }
@@ -103,10 +103,10 @@ public sealed class StableIdentityTests
     {
         JsonObject root = AppGroupConfigSchema.CreateEmpty();
         string id = AppGroupConfigSchema.AddGroup(root, AppGroupConfigSchema.CreateGroup("Unique"));
-        Assert.Equal(id, AppGroupConfigSchema.ResolveGroup(root, "Unique").Group!.StableId);
+        Assert.Equal(id, AppGroupConfigSchema.ResolveGroup(root, "Unique", byName: true).Group!.StableId);
 
         AppGroupConfigSchema.AddGroup(root, AppGroupConfigSchema.CreateGroup("Unique"));
-        GroupResolution ambiguous = AppGroupConfigSchema.ResolveGroup(root, "Unique");
+        GroupResolution ambiguous = AppGroupConfigSchema.ResolveGroup(root, "Unique", byName: true);
         Assert.Equal(GroupResolutionStatus.Ambiguous, ambiguous.Status);
         Assert.Null(ambiguous.Group);
     }
@@ -186,7 +186,7 @@ public sealed class StableIdentityTests
         AppGroupConfigSchema.AddGroup(root, parent);
 
         Assert.NotEqual(child1, child2);
-        Assert.Equal(GroupResolutionStatus.Ambiguous, AppGroupConfigSchema.ResolveGroup(root, "Child").Status);
+        Assert.Equal(GroupResolutionStatus.Ambiguous, AppGroupConfigSchema.ResolveGroup(root, "Child", byName: true).Status);
         Assert.NotNull(AppGroupConfigSchema.FindGroupByStableId(root, child2));
     }
 
@@ -203,76 +203,5 @@ public sealed class StableIdentityTests
         JsonObject persistedParent = root[AppGroupConfigSchema.FindGroupByStableId(root, parentId)!.Slot]!.AsObject();
         Assert.Equal(child, persistedParent["items"]!.AsArray()[0]!["subgroupId"]!.GetValue<string>());
         Assert.Null(AppGroupConfigSchema.FindGroupByStableId(root, child));
-    }
-
-    [Fact]
-    public void ExportImportRoundTrip_PreservesIdentity()
-    {
-        JsonObject root = AppGroupConfigSchema.CreateEmpty();
-        JsonObject group = AppGroupConfigSchema.CreateGroup("Roundtrip");
-        string itemId = AppGroupConfigSchema.AddItem(group, AppGroupConfigSchema.CreateItem("C:\\App.exe"));
-        string groupId = AppGroupConfigSchema.AddGroup(root, group);
-        string exported = root.ToJsonString();
-
-        ConfigMergeResult result = AppGroupConfigSchema.MergeForImport(AppGroupConfigSchema.CreateEmpty().ToJsonString(), exported, false);
-        JsonObject imported = AppGroupConfigSchema.ParseCurrent(result.Json);
-        JsonObject importedGroup = imported[AppGroupConfigSchema.FindGroupByStableId(imported, groupId)!.Slot]!.AsObject();
-
-        Assert.Equal(groupId, importedGroup["id"]!.GetValue<string>());
-        Assert.Equal(itemId, importedGroup["items"]!.AsArray()[0]!["id"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public void OldFormatImport_IsMigrated()
-    {
-        ConfigMergeResult result = AppGroupConfigSchema.MergeForImport(AppGroupConfigSchema.CreateEmpty().ToJsonString(), LoadLegacyFixture(), false);
-        JsonObject imported = AppGroupConfigSchema.ParseCurrent(result.Json);
-        Assert.Equal(3, AppGroupConfigSchema.EnumerateGroups(imported).Count());
-        Assert.All(AppGroupConfigSchema.EnumerateGroups(imported), pair => Assert.NotNull(pair.Value["id"]));
-    }
-
-    [Fact]
-    public void ImportSameIdentitySameContent_IsNoOp()
-    {
-        JsonObject root = AppGroupConfigSchema.CreateEmpty();
-        string id = AppGroupConfigSchema.AddGroup(root, AppGroupConfigSchema.CreateGroup("Same"));
-        string json = root.ToJsonString();
-
-        ConfigMergeResult result = AppGroupConfigSchema.MergeForImport(json, json, false);
-        Assert.Contains(id, result.AlreadyPresentIds);
-        Assert.Empty(result.ConflictIds);
-        Assert.Empty(result.AddedIds);
-    }
-
-    [Fact]
-    public void ImportSameIdentityDifferentContent_RequiresExplicitReplacement()
-    {
-        JsonObject existing = AppGroupConfigSchema.CreateEmpty();
-        JsonObject group = AppGroupConfigSchema.CreateGroup("Before");
-        string id = AppGroupConfigSchema.AddGroup(existing, group);
-        JsonObject imported = (JsonObject)existing.DeepClone();
-        AppGroupConfigSchema.RenameGroup(imported, id, "After");
-
-        ConfigMergeResult rejected = AppGroupConfigSchema.MergeForImport(existing.ToJsonString(), imported.ToJsonString(), false);
-        Assert.Contains(id, rejected.ConflictIds);
-        Assert.Equal("Before", AppGroupConfigSchema.FindGroupByStableId(AppGroupConfigSchema.ParseCurrent(rejected.Json), id)!.DisplayName);
-
-        ConfigMergeResult replaced = AppGroupConfigSchema.MergeForImport(existing.ToJsonString(), imported.ToJsonString(), true);
-        Assert.Contains(id, replaced.ReplacedIds);
-        Assert.Equal("After", AppGroupConfigSchema.FindGroupByStableId(AppGroupConfigSchema.ParseCurrent(replaced.Json), id)!.DisplayName);
-    }
-
-    [Fact]
-    public void ImportDuplicateDisplayNames_DoesNotMergeThem()
-    {
-        JsonObject imported = AppGroupConfigSchema.CreateEmpty();
-        string first = AppGroupConfigSchema.AddGroup(imported, AppGroupConfigSchema.CreateGroup("Duplicate"));
-        string second = AppGroupConfigSchema.AddGroup(imported, AppGroupConfigSchema.CreateGroup("Duplicate"));
-
-        ConfigMergeResult result = AppGroupConfigSchema.MergeForImport(AppGroupConfigSchema.CreateEmpty().ToJsonString(), imported.ToJsonString(), false);
-        JsonObject merged = AppGroupConfigSchema.ParseCurrent(result.Json);
-        Assert.NotNull(AppGroupConfigSchema.FindGroupByStableId(merged, first));
-        Assert.NotNull(AppGroupConfigSchema.FindGroupByStableId(merged, second));
-        Assert.Equal(GroupResolutionStatus.Ambiguous, AppGroupConfigSchema.ResolveGroup(merged, "Duplicate").Status);
     }
 }

@@ -16,24 +16,29 @@ public static class AppGroupConfigSchema
 
     public static MigrationResult Migrate(string json)
     {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            json = "{}";
-        }
-
-        JsonNode? parsed;
         try
         {
-            parsed = JsonNode.Parse(json);
+            return MigrateCore(JsonNode.Parse(json));
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or FormatException)
         {
-            throw new ConfigMigrationException("The AppGroup configuration is not valid JSON. The original file was not changed.", ex);
+            throw new ConfigMigrationException($"Invalid configuration. Repair the file or restore a backup. {ex.Message}", ex);
         }
+    }
 
+    private static MigrationResult MigrateCore(JsonNode? parsed)
+    {
         if (parsed is not JsonObject root)
         {
             throw new ConfigMigrationException("The AppGroup configuration root must be a JSON object. The original file was not changed.");
+        }
+
+        foreach ((string key, JsonNode? node) in root)
+        {
+            if (key.Length == 0 || !key.All(char.IsAsciiDigit)) continue;
+            if (!int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out int slot) ||
+                slot.ToString(CultureInfo.InvariantCulture) != key || node is not JsonObject)
+                throw new ConfigMigrationException($"Invalid group at slot '{key}'. Repair the file before continuing.");
         }
 
         int version = ReadVersion(root);
@@ -160,7 +165,7 @@ public static class AppGroupConfigSchema
         return created;
     }
 
-    public static GroupResolution ResolveGroup(JsonObject root, string selector, bool allowLegacyName = true)
+    public static GroupResolution ResolveGroup(JsonObject root, string selector, bool byName = false)
     {
         if (string.IsNullOrWhiteSpace(selector))
         {
@@ -174,16 +179,11 @@ public static class AppGroupConfigSchema
                 pair.Value["groupName"]?.GetValue<string>() ?? string.Empty))
             .ToList();
 
-        GroupReference? idMatch = groups.FirstOrDefault(group =>
-            string.Equals(group.StableId, selector, StringComparison.OrdinalIgnoreCase));
-        if (idMatch is not null)
+        if (!byName)
         {
-            return GroupResolution.Found(idMatch);
-        }
-
-        if (!allowLegacyName)
-        {
-            return GroupResolution.NotFound(selector);
+            GroupReference? match = groups.SingleOrDefault(group =>
+                string.Equals(group.StableId, selector, StringComparison.OrdinalIgnoreCase));
+            return match is null ? GroupResolution.NotFound(selector) : GroupResolution.Found(match);
         }
 
         List<GroupReference> nameMatches = groups
@@ -200,7 +200,7 @@ public static class AppGroupConfigSchema
 
     public static GroupReference? FindGroupByStableId(JsonObject root, string stableId)
     {
-        GroupResolution resolution = ResolveGroup(root, stableId, allowLegacyName: false);
+        GroupResolution resolution = ResolveGroup(root, stableId, byName: false);
         return resolution.Status == GroupResolutionStatus.Found ? resolution.Group : null;
     }
 
@@ -231,10 +231,10 @@ public static class AppGroupConfigSchema
             throw new InvalidOperationException($"A group with stable ID '{stableId}' already exists.");
         }
 
-        int next = EnumerateGroups(root)
+        int next = checked(EnumerateGroups(root)
             .Select(pair => int.Parse(pair.Key, CultureInfo.InvariantCulture))
             .DefaultIfEmpty(0)
-            .Max() + 1;
+            .Max() + 1);
         root[next.ToString(CultureInfo.InvariantCulture)] = group.DeepClone();
         root[VersionProperty] = CurrentVersion;
         return stableId;
@@ -301,60 +301,10 @@ public static class AppGroupConfigSchema
         group["path"] = path;
     }
 
-    public static ConfigMergeResult MergeForImport(string existingJson, string importedJson, bool replaceConflictingIds)
-    {
-        JsonObject existing = ParseCurrent(existingJson);
-        JsonObject imported = ParseCurrent(importedJson);
-        JsonObject merged = (JsonObject)existing.DeepClone();
-
-        List<string> conflicts = new();
-        List<string> alreadyPresent = new();
-        List<string> added = new();
-        List<string> replaced = new();
-
-        foreach ((_, JsonObject importedGroup) in EnumerateGroups(imported))
-        {
-            string importedId = importedGroup["id"]?.GetValue<string>()
-                ?? throw new ConfigMigrationException("Imported group is missing a stable ID after migration.");
-            GroupReference? existingReference = FindGroupByStableId(merged, importedId);
-
-            if (existingReference is null)
-            {
-                AddGroup(merged, importedGroup);
-                added.Add(importedId);
-                continue;
-            }
-
-            JsonObject existingGroup = merged[existingReference.Slot]!.AsObject();
-            if (JsonNode.DeepEquals(existingGroup, importedGroup))
-            {
-                alreadyPresent.Add(importedId);
-                continue;
-            }
-
-            if (!replaceConflictingIds)
-            {
-                conflicts.Add(importedId);
-                continue;
-            }
-
-            merged[existingReference.Slot] = importedGroup.DeepClone();
-            replaced.Add(importedId);
-        }
-
-        merged[VersionProperty] = CurrentVersion;
-        return new ConfigMergeResult(
-            merged.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
-            added,
-            alreadyPresent,
-            replaced,
-            conflicts);
-    }
-
     private static int ReadVersion(JsonObject root)
     {
         JsonNode? versionNode = root[VersionProperty];
-        if (versionNode is null)
+        if (!root.ContainsKey(VersionProperty))
         {
             return 1;
         }
@@ -372,8 +322,14 @@ public static class AppGroupConfigSchema
         List<KeyValuePair<string, JsonObject>> groups = EnumerateGroups(root).ToList();
         Dictionary<string, List<string>> idsByName = new(StringComparer.OrdinalIgnoreCase);
 
+        JsonObject originalSlots = new();
+        if (root.ContainsKey("$legacySlots"))
+            throw new ConfigMigrationException("Unexpected legacy slot map in a pre-ID configuration.");
+        root["$legacySlots"] = originalSlots;
         foreach ((string slot, JsonObject group) in groups)
         {
+            if (group.ContainsKey("items") || group["path"] is not JsonObject)
+                throw new ConfigMigrationException($"Expected a legacy path object at slot '{slot}'. Check the schema version.");
             string name = group["groupName"]?.GetValue<string>() ?? string.Empty;
             string groupId = group["id"]?.GetValue<string>() ?? string.Empty;
             if (string.IsNullOrWhiteSpace(groupId))
@@ -382,6 +338,7 @@ public static class AppGroupConfigSchema
                 group["id"] = groupId;
             }
 
+            originalSlots[slot] = groupId;
             if (!idsByName.TryGetValue(name, out List<string>? ids))
             {
                 ids = new List<string>();
@@ -408,7 +365,8 @@ public static class AppGroupConfigSchema
                     string args = item["args"]?.GetValue<string>() ?? string.Empty;
                     string tooltip = item["tooltip"]?.GetValue<string>() ?? string.Empty;
                     string itemId = CreateDeterministicLegacyId("item", groupId, ordinal.ToString(CultureInfo.InvariantCulture), target, args, tooltip);
-                    item["id"] = itemId;
+                    item["id"] = item["id"]?.GetValue<string>() ?? item["itemId"]?.GetValue<string>() ?? itemId;
+                    item["icon"] ??= string.Empty;
                     item["target"] = target;
                     item["displayName"] ??= tooltip;
                     item["arguments"] ??= args;
@@ -437,13 +395,10 @@ public static class AppGroupConfigSchema
 
                 string? target = item["target"]?.GetValue<string>();
                 string? candidateName = TryGetLegacySubgroupName(target);
-                if (candidateName is null || !idsByName.TryGetValue(candidateName, out List<string>? candidates) || candidates.Count != 1)
-                {
-                    continue;
-                }
-
+                if (candidateName is null) continue;
                 item["type"] = "subgroup";
-                item["subgroupId"] = candidates[0];
+                if (idsByName.TryGetValue(candidateName, out List<string>? candidates) && candidates.Count == 1)
+                    item["subgroupId"] = candidates[0];
             }
 
             RebuildCompatibilityPath(group);
@@ -452,7 +407,7 @@ public static class AppGroupConfigSchema
         ValidateV2(root);
     }
 
-    private static string? TryGetLegacySubgroupName(string? target)
+    internal static string? TryGetLegacySubgroupName(string? target)
     {
         if (string.IsNullOrWhiteSpace(target) || !target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
         {
@@ -460,27 +415,31 @@ public static class AppGroupConfigSchema
         }
 
         string normalized = target.Replace('/', '\\');
-        string fileName = System.IO.Path.GetFileNameWithoutExtension(normalized);
-        string? parent = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(normalized));
-        if (string.IsNullOrWhiteSpace(fileName) || !string.Equals(fileName, parent, StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
+        string[] parts = normalized.Split('\\');
+        if (parts.Length < 3) return null;
+        string fileName = parts[^1][..^4];
+        if (parts[^2].Equals("DragTemp", StringComparison.OrdinalIgnoreCase) &&
+            parts[^3].Equals("AppGroup", StringComparison.OrdinalIgnoreCase)) return fileName;
+        if (!parts[^3].Equals("Groups", StringComparison.OrdinalIgnoreCase) ||
+            !fileName.Equals(parts[^2], StringComparison.OrdinalIgnoreCase)) return null;
         return fileName;
     }
 
+    public static bool ValidId(string? value) =>
+        Guid.TryParseExact(value, "D", out Guid guid) && guid != Guid.Empty &&
+        value!.Length == 36;
+
     private static void ValidateV2(JsonObject root)
     {
-        HashSet<string> groupIds = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> allIds = new(StringComparer.OrdinalIgnoreCase);
         foreach ((string slot, JsonObject group) in EnumerateGroups(root))
         {
             string id = group["id"]?.GetValue<string>() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(id))
+            if (!ValidId(id))
             {
-                throw new ConfigMigrationException($"Group slot '{slot}' is missing its stable ID.");
+                throw new ConfigMigrationException($"Group slot '{slot}' has a missing or invalid stable ID.");
             }
-            if (!groupIds.Add(id))
+            if (!allIds.Add(id))
             {
                 throw new ConfigMigrationException($"Duplicate stable group ID '{id}' was found. The configuration was not rewritten.");
             }
@@ -490,7 +449,15 @@ public static class AppGroupConfigSchema
                 throw new ConfigMigrationException($"Group '{id}' is missing its canonical items collection.");
             }
 
-            HashSet<string> itemIds = new(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(group["groupName"]?.GetValue<string>()))
+                throw new ConfigMigrationException($"Missing group name in slot '{slot}'.");
+            foreach (string key in new[] { "groupIcon", "layout", "headerPosition", "labelPosition", "sortMode" })
+                _ = group[key]?.GetValue<string>();
+            foreach (string key in new[] { "showOnTray", "groupHeader", "showLabels" })
+                _ = group[key]?.GetValue<bool>();
+            _ = group["groupCol"]?.GetValue<int>();
+            _ = group["labelSize"]?.GetValue<int>();
+
             foreach (JsonNode? itemNode in items)
             {
                 if (itemNode is not JsonObject item)
@@ -498,8 +465,14 @@ public static class AppGroupConfigSchema
                     throw new ConfigMigrationException($"Group '{id}' contains an invalid item entry.");
                 }
 
+                if (item["target"]?.GetValue<string>() is null ||
+                    (item["subgroupId"] is not null && !ValidId(item["subgroupId"]?.GetValue<string>())))
+                    throw new ConfigMigrationException($"Invalid target or subgroup reference in '{id}'.");
+                foreach (string key in new[] { "displayName", "arguments", "icon", "workingDirectory", "type", "appIdentity" })
+                    _ = item[key]?.GetValue<string>();
+                _ = item["runAsAdministrator"]?.GetValue<bool>();
                 string itemId = item["id"]?.GetValue<string>() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(itemId) || !itemIds.Add(itemId))
+                if (!ValidId(itemId) || !allIds.Add(itemId))
                 {
                     throw new ConfigMigrationException($"Group '{id}' contains a missing or duplicate item ID '{itemId}'.");
                 }
@@ -540,10 +513,3 @@ public sealed record GroupResolution(
     public static GroupResolution Ambiguous(string selector, IReadOnlyList<GroupReference> matches) =>
         new(GroupResolutionStatus.Ambiguous, selector, null, matches);
 }
-
-public sealed record ConfigMergeResult(
-    string Json,
-    IReadOnlyList<string> AddedIds,
-    IReadOnlyList<string> AlreadyPresentIds,
-    IReadOnlyList<string> ReplacedIds,
-    IReadOnlyList<string> ConflictIds);
