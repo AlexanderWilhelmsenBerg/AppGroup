@@ -8,9 +8,9 @@ namespace AppGroup {
         private static IntPtr _hwnd = IntPtr.Zero;
         private static IntPtr _hIcon = IntPtr.Zero;
         private static IntPtr _hMenu = IntPtr.Zero;
-        private static NativeMethods.WndProcDelegate _wndProcDelegate;
-        private static Action _onShowCallback;
-        private static Action _onExitCallback;
+        private static NativeMethods.WndProcDelegate? _wndProcDelegate;
+        private static Action? _onShowCallback;
+        private static Action? _onExitCallback;
         private static bool _isInitialized = false;
         private static bool _isVisible = false;
         private static int WM_TASKBARCREATED;

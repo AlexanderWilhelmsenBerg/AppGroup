@@ -83,7 +83,7 @@ namespace AppGroup {
             string filePath = GetUsageFilePath();
 
             try {
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath));
+                Directory.CreateDirectory(Path.GetDirectoryName(filePath) ?? AppPaths.BaseDataPath);
                 File.WriteAllText(filePath, count.ToString());
             }
             catch (Exception ex) {

@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace AppGroup {
     public class TbgGroupPreviewItem : INotifyPropertyChanged {
-        public TbgGroupPreview Preview { get; set; }
+        public required TbgGroupPreview Preview { get; set; }
         public string GroupName => Preview.GroupName;
         public int ShortcutCount => Preview.ShortcutCount;
         public int GroupCol => Preview.GroupCol;
@@ -22,7 +22,7 @@ namespace AppGroup {
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;
-        public string GroupIcon { get; set; }
+        public string? GroupIcon { get; set; }
 
     }
 

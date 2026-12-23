@@ -380,6 +380,8 @@ Relevant upstream issue families include #61, #75, #77 and #89.
 
 # Migration tests
 
+Use the [stable identity Windows checklist](stable-identity.md#manual-windows-acceptance) for migration, same-name pins and backup acceptance. CI builds and tests with warnings treated as errors.
+
 Every persistent schema migration PR must include fixture-driven tests.
 
 For each supported old fixture:

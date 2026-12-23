@@ -26,18 +26,20 @@ using WinUIEx;
 
 namespace AppGroup {
     public class GroupItem : INotifyPropertyChanged {
-        public int GroupId { get; set; }
-        private string groupName;
+        public required string GroupId { get; init; }
+        public required JsonObject Snapshot { get; init; }
+        public int Slot { get; init; }
+        private string groupName = "";
         public string GroupName {
             get => groupName;
             set { if (groupName != value) { groupName = value; OnPropertyChanged(nameof(GroupName)); } }
         }
-        private string groupIcon;
+        private string groupIcon = "";
         public string GroupIcon {
             get => groupIcon;
             set { if (groupIcon != value) { groupIcon = value; OnPropertyChanged(nameof(GroupIcon)); } }
         }
-        private List<string> pathIcons;
+        private List<string> pathIcons = new();
         public List<string> PathIcons {
             get => pathIcons;
             set { if (pathIcons != value) { pathIcons = value; OnPropertyChanged(nameof(PathIcons)); } }
@@ -54,9 +56,6 @@ namespace AppGroup {
                 }
             }
         }
-        public Dictionary<string, string> Tooltips { get; set; } = new Dictionary<string, string>();
-        public Dictionary<string, string> Args { get; set; } = new Dictionary<string, string>();
-        public Dictionary<string, string> CustomIcons { get; set; } = new Dictionary<string, string>();
         public event PropertyChangedEventHandler? PropertyChanged;
         protected void OnPropertyChanged(string propertyName) =>
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
@@ -66,10 +65,8 @@ namespace AppGroup {
         private readonly Dictionary<int, EditGroupWindow> _openEditWindows = new Dictionary<int, EditGroupWindow>();
         private BackupHelper _backupHelper;
         private ObservableCollection<GroupItem> GroupItems;
-        private FileSystemWatcher _fileWatcher;
+        private FileSystemWatcher? _fileWatcher;
         private readonly object _loadLock = new object();
-        private bool _isLoading = false;
-        private string tempIcon;
         private readonly IconHelper _iconHelper;
         private DispatcherTimer debounceTimer;
 
@@ -78,12 +75,10 @@ namespace AppGroup {
 
         private SupportDialogHelper _supportDialogHelper;
         private bool _isReordering = false;
-        private readonly Dictionary<int, string> _tempDragFiles = new Dictionary<int, string>();
         private IntPtr _hwnd;
-        private NativeMethods.SubclassProc _subclassProc;
+        private NativeMethods.SubclassProc? _subclassProc;
         private const int SUBCLASS_ID = 2;
         private bool _wasHidden = false;
-        private CancellationTokenSource _dragCleanupCts;
 
         private readonly CancellationTokenSource _windowCloseCts = new CancellationTokenSource();
         private bool _isIconDragging = false;
@@ -105,7 +100,6 @@ namespace AppGroup {
             var iconPath = Path.Combine(AppContext.BaseDirectory, "AppGroup.ico");
             this.AppWindow.SetIcon(iconPath);
 
-            EnsureConfigFileExists();
 
             _ = LoadGroupsAsync();
             SetupFileWatcher();
@@ -117,9 +111,7 @@ namespace AppGroup {
             _watcherDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             _watcherDebounceTimer.Tick += async (s, e) => {
                 _watcherDebounceTimer.Stop();
-                string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-                if (!IsFileInUse(jsonFilePath))
-                    await UpdateGroupItemAsync(jsonFilePath);
+                await LoadGroupsAsync();
             };
 
             _supportDialogHelper = new SupportDialogHelper(this);
@@ -128,12 +120,6 @@ namespace AppGroup {
             this.AppWindow.Closing += AppWindow_Closing;
             SetWindowIcon();
             _ = CheckForUpdatesOnStartupAsync();
-        }
-
-        private void EnsureConfigFileExists() {
-            string path = JsonConfigHelper.GetDefaultConfigPath();
-            if (!File.Exists(path))
-                File.WriteAllText(path, "{}");
         }
 
         private void PlayContentScaleUp() {
@@ -202,10 +188,9 @@ namespace AppGroup {
         private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, IntPtr dwRefData) {
             if (msg == NativeMethods.WM_COPYDATA) {
                 try {
-                    NativeMethods.COPYDATASTRUCT cds = (NativeMethods.COPYDATASTRUCT)Marshal.PtrToStructure(
-                        lParam, typeof(NativeMethods.COPYDATASTRUCT));
+                    NativeMethods.COPYDATASTRUCT cds = Marshal.PtrToStructure<NativeMethods.COPYDATASTRUCT>(lParam);
                     if (cds.dwData == (IntPtr)100) {
-                        string command = Marshal.PtrToStringUni(cds.lpData);
+                        string command = Marshal.PtrToStringUni(cds.lpData) ?? "";
                         if (command == "__SHOW_MAIN__") {
                             DispatcherQueue.TryEnqueue(() => {
                                 NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_RESTORE);
@@ -306,143 +291,18 @@ namespace AppGroup {
             debounceTimer.Start();
         }
 
-        private void FilterGroups(object sender, object e) {
+        private void FilterGroups(object? sender, object e) {
             debounceTimer.Stop();
             string searchQuery = SearchTextBox.Text.ToLower();
             var filteredGroups = GroupItems.Where(g => g.GroupName.ToLower().Contains(searchQuery)).ToList();
-            GroupListView.ItemsSource = filteredGroups.Count > 0 ? filteredGroups : GroupItems;
+            GroupListView.ItemsSource = searchQuery.Length > 0 ? new ObservableCollection<GroupItem>(filteredGroups) : GroupItems;
             GroupsCount.Text = GroupListView.Items.Count > 1
                 ? GroupListView.Items.Count + " Groups"
                 : GroupListView.Items.Count == 1 ? "1 Group" : "";
         }
 
-        private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(1, 1);
+        private string[] _dragOrder = Array.Empty<string>();
 
-        public async Task UpdateGroupItemAsync(string jsonFilePath) {
-            if (!await _semaphore.WaitAsync(TimeSpan.FromSeconds(10))) {
-                Debug.WriteLine("UpdateGroupItemAsync: semaphore wait timed out");
-                return;
-            }
-            try {
-                string jsonContent = await File.ReadAllTextAsync(jsonFilePath);
-                JsonNode jsonObject = JsonNode.Parse(jsonContent ?? "{}") ?? new JsonObject();
-                var groupDictionary = jsonObject.AsObject();
-
-                var updates = new List<(int groupId, string newName, string newIcon, List<string> icons, int extra,
-                    Dictionary<string, string> tooltips, Dictionary<string, string> args, Dictionary<string, string> customIcons)>();
-
-                foreach (var property in groupDictionary) {
-                    if (!int.TryParse(property.Key, out int groupId)) continue;
-                    try {
-                        string newGroupName = property.Value?["groupName"]?.GetValue<string>();
-                        string newGroupIcon = IconHelper.FindOrigIcon(property.Value?["groupIcon"]?.GetValue<string>());
-                        var paths = property.Value?["path"]?.AsObject();
-                        string sortMode = property.Value?["sortMode"]?.GetValue<string>() ?? "Manual";   // new
-
-                        var tooltips = new Dictionary<string, string>();
-                        var args = new Dictionary<string, string>();
-                        var customIcons = new Dictionary<string, string>();
-                        var iconPaths = new List<string>();
-
-                        if (paths?.Count > 0) {
-                            var pathEntries = paths.Where(p => p.Value != null).ToList();
-                            if (sortMode == "Alphabetical") {
-                                pathEntries = pathEntries
-                                    .OrderBy(p => {
-                                        string tooltip = p.Value["tooltip"]?.GetValue<string>();
-                                        return !string.IsNullOrEmpty(tooltip) ? tooltip : Path.GetFileNameWithoutExtension(p.Key);
-                                    }, StringComparer.OrdinalIgnoreCase)
-                                    .ToList();
-                            }
-
-                            foreach (var path in pathEntries) {
-                                //foreach (var path in paths.Where(p => p.Value != null)) {
-                                string filePath = path.Key;
-                                string tooltip = path.Value["tooltip"]?.GetValue<string>();
-                                string argVal = path.Value["args"]?.GetValue<string>();
-                                string customIcon = path.Value["icon"]?.GetValue<string>();
-
-                                tooltips[filePath] = tooltip;
-                                args[filePath] = argVal;
-                                customIcons[filePath] = customIcon;
-
-                                string iconResult;
-                                string effectiveCustom = string.IsNullOrWhiteSpace(customIcon) ? null : customIcon;
-                                if (effectiveCustom != null && File.Exists(effectiveCustom)) {
-                                    iconResult = effectiveCustom;
-                                }
-                                else {
-                                    try {
-                                        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_windowCloseCts.Token);
-                                        cts.CancelAfter(TimeSpan.FromSeconds(3));
-                                        iconResult = Path.GetExtension(filePath).Equals(".url", StringComparison.OrdinalIgnoreCase)
-                                            ? await IconHelper.GetUrlFileIconAsync(filePath)
-                                            : await IconCache.GetIconPathAsync(filePath);
-                                    }
-                                    catch (OperationCanceledException) {
-                                        iconResult = null;
-                                    }
-                                }
-                                if (!string.IsNullOrEmpty(iconResult))
-                                    iconPaths.Add(iconResult);
-                            }
-                        }
-
-                        int maxIcons = 7;
-                        updates.Add((groupId, newGroupName, newGroupIcon,
-                            iconPaths.Take(maxIcons).ToList(),
-                            Math.Max(0, iconPaths.Count - maxIcons),
-                            tooltips, args, customIcons));
-                    }
-                    catch (Exception ex) {
-                        Debug.WriteLine($"UpdateGroupItemAsync: error processing group {groupId}: {ex.Message}");
-                    }
-                }
-
-                DispatcherQueue.TryEnqueue(() => {
-                    foreach (var (groupId, newName, newIcon, icons, extra, tooltips, args, customIcons) in updates) {
-                        var existingItem = GroupItems.FirstOrDefault(item => item.GroupId == groupId);
-                        if (existingItem != null) {
-                            existingItem.GroupName = newName;
-                            existingItem.GroupIcon = null;
-                            existingItem.GroupIcon = newIcon;
-                            existingItem.PathIcons = icons;
-                            existingItem.AdditionalIconsCount = extra;
-                            existingItem.Tooltips = tooltips;
-                            existingItem.Args = args;
-                            existingItem.CustomIcons = customIcons;
-                        }
-                        else {
-                            GroupItems.Add(new GroupItem {
-                                GroupId = groupId,
-                                GroupName = newName,
-                                GroupIcon = newIcon,
-                                PathIcons = icons,
-                                AdditionalIconsCount = extra,
-                                Tooltips = tooltips,
-                                Args = args,
-                                CustomIcons = customIcons
-                            });
-                        }
-                    }
-
-                    var activeIds = updates.Select(u => u.groupId).ToHashSet();
-                    var toRemove = GroupItems.Where(g => !activeIds.Contains(g.GroupId)).ToList();
-                    foreach (var item in toRemove)
-                        GroupItems.Remove(item);
-
-                    GroupsCount.Text = GroupListView.Items.Count > 1
-                        ? GroupListView.Items.Count + " Groups"
-                        : GroupListView.Items.Count == 1 ? "1 Group" : "";
-                    EmptyView.Visibility = GroupListView.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                });
-            }
-            finally {
-                _semaphore.Release();
-            }
-        }
-
-       
         private void GroupListView_DragItemsStarting(object sender, DragItemsStartingEventArgs e) {
             if (_isIconDragging) {
                 _isIconDragging = false;
@@ -450,6 +310,7 @@ namespace AppGroup {
                 return;
             }
 
+            _dragOrder = GroupListView.Items.OfType<GroupItem>().Select(g => g.GroupId).ToArray();
             _isReordering = true;
             if (e.Items.Count > 0 && e.Items[0] is GroupItem draggedItem) {
                 if (string.IsNullOrWhiteSpace(draggedItem.GroupName)) return;
@@ -459,108 +320,45 @@ namespace AppGroup {
       
         private async void GroupListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args) {
             try {
-                var itemsToClean = new List<string>();
-
-                foreach (var item in args.Items) {
-                    if (item is GroupItem groupItem && _tempDragFiles.TryGetValue(groupItem.GroupId, out var tempFilePath)) {
-                        itemsToClean.Add(tempFilePath);
-                        _tempDragFiles.Remove(groupItem.GroupId);
-                    }
-                }
-
-                _isReordering = false;  
-
                 if (args.DropResult == DataPackageOperation.Move) {
-                    var reorderedItems = GroupListView.Items.OfType<GroupItem>().ToList();
-                    await UpdateJsonWithNewOrderAsync(reorderedItems);
+                    string[] after = GroupListView.Items.OfType<GroupItem>().Select(g => g.GroupId).ToArray();
+                    JsonConfigHelper.Store.ReorderGroups(_dragOrder, after);
                 }
-
-                // Fix: always clean up temp files regardless of drop result
-                _ = Task.Run(() => {
-                    foreach (var tempPath in itemsToClean) {
-                        if (string.IsNullOrEmpty(tempPath)) continue;
-                        // Give the shell a moment to finish reading the file
-                        Task.Delay(2000).Wait();
-                        try {
-                            if (File.Exists(tempPath))
-                                File.Delete(tempPath);
-                        }
-                        catch (IOException ex) {
-                            Debug.WriteLine($"Could not delete temp drag file: {ex.Message}");
-                        }
-                    }
-                });
             }
-            catch (Exception ex) {
-                Debug.WriteLine($"Error during drag completion: {ex.Message}");
-                _ = LoadGroupsAsync();
+            catch (Exception ex) { await ReportError(ex); }
+            finally {
+                _isReordering = false;
+                await LoadGroupsAsync();
             }
         }
 
-        private async Task UpdateJsonWithNewOrderAsync(List<GroupItem> reorderedItems) {
-            try {
-                string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-                _fileWatcher.EnableRaisingEvents = false;
-
-                string jsonContent = await File.ReadAllTextAsync(jsonFilePath);
-                JsonNode jsonObject = JsonNode.Parse(jsonContent ?? "{}") ?? new JsonObject();
-                var groupDictionary = jsonObject.AsObject();
-
-                var newJsonObject = new JsonObject();
-                for (int i = 0; i < reorderedItems.Count; i++) {
-                    var item = reorderedItems[i];
-                    string oldKey = item.GroupId.ToString();
-                    string newKey = (i + 1).ToString();
-                    if (groupDictionary.ContainsKey(oldKey))
-                        newJsonObject[newKey] = groupDictionary[oldKey]?.DeepClone();
-                }
-
-                string updatedJsonContent = newJsonObject.ToJsonString(
-                    new JsonSerializerOptions { WriteIndented = true });
-                await File.WriteAllTextAsync(jsonFilePath, updatedJsonContent);
-
-                for (int i = 0; i < reorderedItems.Count; i++)
-                    reorderedItems[i].GroupId = i + 1;
-
-                await Task.Delay(100);
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Error updating JSON with new order: {ex.Message}");
-                throw;
-            }
-            finally {
-                _fileWatcher.EnableRaisingEvents = true;
-            }
+        private async Task ReportError(Exception ex) {
+            await new ContentDialog {
+                Title = "Group operation failed", Content = ex.Message,
+                CloseButtonText = "OK", XamlRoot = Content.XamlRoot
+            }.ShowAsync();
         }
 
         private void SetupFileWatcher() {
             string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-            string directoryPath = Path.GetDirectoryName(jsonFilePath);
+            string directoryPath = Path.GetDirectoryName(jsonFilePath) ?? AppPaths.BaseDataPath;
             string fileName = Path.GetFileName(jsonFilePath);
 
             _fileWatcher = new FileSystemWatcher(directoryPath, fileName) {
-                NotifyFilter = NotifyFilters.LastWrite
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName
             };
 
-            _fileWatcher.Changed += (s, e) => {
+            void ScheduleReload(object sender, FileSystemEventArgs args) {
                 if (_isReordering) return;
                 DispatcherQueue.TryEnqueue(() => {
                     _watcherDebounceTimer.Stop();
                     _watcherDebounceTimer.Start();
                 });
-            };
-
+            }
+            _fileWatcher.Changed += ScheduleReload;
+            _fileWatcher.Created += ScheduleReload;
+            _fileWatcher.Renamed += ScheduleReload;
             _fileWatcher.EnableRaisingEvents = true;
-        }
-
-        private bool IsFileInUse(string filePath) {
-            try {
-                using var fs = File.Open(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                return false;
-            }
-            catch (IOException) {
-                return true;
-            }
         }
 
         private void Reload(object sender, RoutedEventArgs e) => _ = LoadGroupsAsync();
@@ -578,7 +376,7 @@ namespace AppGroup {
             await Parallel.ForEachAsync(groupDictionary, options, async (property, token) => {
                 if (!int.TryParse(property.Key, out int groupId)) return;
                 try {
-                    var groupItem = await CreateGroupItemAsync(groupId, property.Value);
+                    var groupItem = await CreateGroupItemAsync(groupId, property.Value!.AsObject());
                     newGroupItems.Add(groupItem);
                 }
                 catch (Exception ex) {
@@ -586,7 +384,7 @@ namespace AppGroup {
                 }
             });
 
-            return newGroupItems.OrderBy(g => g.GroupId).ToList();
+            return newGroupItems.OrderBy(g => g.Slot).ToList();
         }
 
         private async Task<List<GroupItem>> ProcessGroupsSequentiallyAsync(
@@ -596,14 +394,14 @@ namespace AppGroup {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!int.TryParse(property.Key, out int groupId)) continue;
                 try {
-                    var groupItem = await CreateGroupItemAsync(groupId, property.Value);
+                    var groupItem = await CreateGroupItemAsync(groupId, property.Value!.AsObject());
                     newGroupItems.Add(groupItem);
                 }
                 catch (Exception ex) {
                     Debug.WriteLine($"Error processing group {groupId}: {ex.Message}");
                 }
             }
-            return newGroupItems.OrderBy(g => g.GroupId).ToList();
+            return newGroupItems.OrderBy(g => g.Slot).ToList();
         }
 
         private void HandleLoadingError(Exception ex) {
@@ -611,19 +409,12 @@ namespace AppGroup {
         }
 
         public async Task LoadGroupsAsync() {
-            if (!await _loadingSemaphore.WaitAsync(0)) return;
+            await _loadingSemaphore.WaitAsync();
             try {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(_windowCloseCts.Token);
                 cts.CancelAfter(TimeSpan.FromSeconds(10));
 
-                string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-                if (!File.Exists(jsonFilePath))
-                    File.WriteAllText(jsonFilePath, "{}");
-
-                string jsonContent = await File.ReadAllTextAsync(jsonFilePath, cts.Token)
-                    .ConfigureAwait(false);
-                JsonNode jsonObject = JsonNode.Parse(jsonContent ?? "{}") ?? new JsonObject();
-                var groupDictionary = jsonObject.AsObject();
+                var groupDictionary = await Task.Run(JsonConfigHelper.ReadCurrentRoot, cts.Token);
 
                 var processingTask = groupDictionary.Count >= 5
                     ? ProcessGroupsInParallelAsync(groupDictionary, cts.Token)
@@ -632,30 +423,9 @@ namespace AppGroup {
                 var updatedGroupItems = await processingTask.ConfigureAwait(false);
 
                 DispatcherQueue.TryEnqueue(() => {
-                    GroupTrayManager.SyncFromJson();
-                });
-
-                DispatcherQueue.TryEnqueue(() => {
-                    var activeIds = updatedGroupItems.Select(g => g.GroupId).ToHashSet();
-                    var toRemove = GroupItems.Where(g => !activeIds.Contains(g.GroupId)).ToList();
-                    foreach (var r in toRemove)
-                        GroupItems.Remove(r);
-
-                    foreach (var item in updatedGroupItems) {
-                        var existing = GroupItems.FirstOrDefault(g => g.GroupId == item.GroupId);
-                        if (existing == null)
-                            GroupItems.Add(item);
-                        else {
-                            existing.GroupName = item.GroupName;
-                            existing.GroupIcon = item.GroupIcon;
-                            existing.PathIcons = item.PathIcons;
-                            existing.AdditionalIconsCount = item.AdditionalIconsCount;
-                        }
-                    }
-
-                    GroupsCount.Text = GroupListView.Items.Count > 1
-                        ? GroupListView.Items.Count + " Groups"
-                        : GroupListView.Items.Count == 1 ? "1 Group" : "";
+                    GroupItems.Clear();
+                    foreach (var group in updatedGroupItems) GroupItems.Add(group);
+                    FilterGroups(this, EventArgs.Empty);
                     EmptyView.Visibility = GroupListView.Items.Count == 0
                         ? Visibility.Visible : Visibility.Collapsed;
 
@@ -672,55 +442,39 @@ namespace AppGroup {
                 _loadingSemaphore.Release();
             }
         }
-        private async Task<GroupItem> CreateGroupItemAsync(int groupId, JsonNode groupNode) {
-            string groupName = groupNode?["groupName"]?.GetValue<string>();
-            string groupIcon = IconHelper.FindOrigIcon(groupNode?["groupIcon"]?.GetValue<string>());
-
+        private async Task<GroupItem> CreateGroupItemAsync(int groupId, JsonObject groupNode) {
             var groupItem = new GroupItem {
-                GroupId = groupId,
-                GroupName = groupName,
-                GroupIcon = groupIcon,
-                PathIcons = new List<string>(),
-                Tooltips = new Dictionary<string, string>(),
-                Args = new Dictionary<string, string>(),
-                CustomIcons = new Dictionary<string, string>()
+                GroupId = GroupStore.Id(groupNode),
+                Slot = groupId,
+                Snapshot = groupNode,
+                GroupName = groupNode["groupName"]!.GetValue<string>(),
+                GroupIcon = IconHelper.FindOrigIcon(groupNode["groupIcon"]?.GetValue<string>() ?? "")
             };
 
-            var paths = groupNode?["path"]?.AsObject();
-            if (paths?.Count > 0) {
+            var items = AppGroupConfigSchema.GetItems(groupNode);
+            if (items.Count > 0) {
                 string outputDirectory = Path.Combine(AppPaths.BaseDataPath, "Icons");
                 Directory.CreateDirectory(outputDirectory);
-                string sortMode = groupNode?["sortMode"]?.GetValue<string>() ?? "Manual";   // new
-                var pathEntries = paths.Where(p => p.Value != null).ToList();
-                if (sortMode == "Alphabetical") {
-                    pathEntries = pathEntries
-                        .OrderBy(p => {
-                            string tooltip = p.Value["tooltip"]?.GetValue<string>();
-                            return !string.IsNullOrEmpty(tooltip) ? tooltip : Path.GetFileNameWithoutExtension(p.Key);
-                        }, StringComparer.OrdinalIgnoreCase)
-                        .ToList();
+                IEnumerable<JsonObject> pathEntries = items.OfType<JsonObject>();
+                if (groupNode["sortMode"]?.GetValue<string>() == "Alphabetical") {
+                    pathEntries = pathEntries.OrderBy(item => {
+                        string? name = item["displayName"]?.GetValue<string>();
+                        return string.IsNullOrEmpty(name) ? Path.GetFileNameWithoutExtension(item["target"]!.GetValue<string>()) : name;
+                    }, StringComparer.OrdinalIgnoreCase);
                 }
                 var iconPaths = new List<string>();
                 //foreach (var path in paths.Where(p => p.Value != null)) {
                 foreach (var path in pathEntries) {
                     if (_windowCloseCts.IsCancellationRequested) break;
 
-                    string filePath = path.Key;
-                    string tooltip = path.Value["tooltip"]?.GetValue<string>();
-                    string argVal = path.Value["args"]?.GetValue<string>();
-                    string customIcon = path.Value["icon"]?.GetValue<string>();
-
-                    groupItem.Tooltips[filePath] = tooltip;
-                    groupItem.Args[filePath] = argVal;
-                    groupItem.CustomIcons[filePath] = customIcon;
-
-                    string iconResult = null;
-                    string effectiveCustomIcon = string.IsNullOrWhiteSpace(customIcon) ? null : customIcon;
+                    string filePath = path["target"]!.GetValue<string>();
+                    string? iconResult;
+                    string? effectiveCustomIcon = path["icon"]?.GetValue<string>();
                     if (effectiveCustomIcon != null && File.Exists(effectiveCustomIcon)) {
                         iconResult = effectiveCustomIcon;
                     }
                     else {
-                        string cachedIconPath;
+                        string? cachedIconPath;
                         try {
                             cachedIconPath = Path.GetExtension(filePath).Equals(".url", StringComparison.OrdinalIgnoreCase)
                                 ? await IconHelper.GetUrlFileIconAsync(filePath)
@@ -749,7 +503,7 @@ namespace AppGroup {
             return groupItem;
         }
        
-        private async Task<string> ReGenerateIconAsync(string filePath, string outputDirectory) {
+        private async Task<string?> ReGenerateIconAsync(string filePath, string outputDirectory) {
             try {
                 if (IconCache.TryGetCachedPath(filePath, out _)) {
                     // Entry exists and PNG is on disk — no eviction needed
@@ -759,7 +513,7 @@ namespace AppGroup {
                     IconCache.InvalidateEntry(filePath);
                 }
 
-                string regeneratedIconPath = await IconCache.GetIconPathAsync(filePath);
+                string? regeneratedIconPath = await IconCache.GetIconPathAsync(filePath);
                 if (!string.IsNullOrEmpty(regeneratedIconPath) && File.Exists(regeneratedIconPath))
                     return regeneratedIconPath;
             }
@@ -779,10 +533,7 @@ namespace AppGroup {
             TaskbarManager.ForceTaskbarUpdateAsync();
 
         private void AddGroup(object sender, RoutedEventArgs e) {
-            int groupId = JsonConfigHelper.GetNextGroupId();
-            SaveGroupIdToFile(groupId.ToString());
-            EditGroupHelper editGroup = new EditGroupHelper("Edit Group", groupId);
-            editGroup.Activate();
+            EditGroupHelper.Activate();
         }
 
         private async void GitHubButton_Click(object sender, RoutedEventArgs e) =>
@@ -793,32 +544,7 @@ namespace AppGroup {
 
         private void EditButton_Click(object sender, RoutedEventArgs e) {
             if (sender is Button button && button.DataContext is GroupItem selectedGroup) {
-                SaveGroupIdToFile(selectedGroup.GroupId.ToString());
-                EditGroupHelper editGroup = new EditGroupHelper("Edit Group", selectedGroup.GroupId);
-                editGroup.Activate();
-            }
-        }
-
-        private void BringEditWindowToFront(IntPtr hWnd) {
-            try {
-                if (hWnd != IntPtr.Zero) {
-                    NativeMethods.SetForegroundWindow(hWnd);
-                    NativeMethods.ShowWindow(hWnd, NativeMethods.SW_RESTORE);
-                }
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Failed to bring window to front: {ex.Message}");
-            }
-        }
-
-        private void SaveGroupIdToFile(string groupId) {
-            try {
-                string filePath = Path.Combine(AppPaths.BaseDataPath, "lastEdit");
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath) ?? "");
-                File.WriteAllText(filePath, groupId);
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Failed to save group ID: {ex.Message}");
+                EditGroupHelper.Activate(selectedGroup.GroupId);
             }
         }
 
@@ -834,8 +560,8 @@ namespace AppGroup {
                 };
                 var result = await deleteDialog.ShowAsync();
                 if (result == ContentDialogResult.Primary) {
-                    string filePath = JsonConfigHelper.GetDefaultConfigPath();
-                    JsonConfigHelper.DeleteGroupFromJson(filePath, selectedGroup.GroupId);
+                    try { JsonConfigHelper.Store.Delete(selectedGroup.GroupId, selectedGroup.Snapshot); }
+                    catch (Exception ex) { await ReportError(ex); }
                     await LoadGroupsAsync();
                 }
             }
@@ -859,36 +585,6 @@ namespace AppGroup {
                 await errorDialog.ShowAsync();
             }
         }
-        //private async void GroupIcon_DragStarting(UIElement sender, DragStartingEventArgs e) {
-        //    if (((FrameworkElement)sender).DataContext is not GroupItem draggedItem) return;
-        //    if (string.IsNullOrWhiteSpace(draggedItem.GroupName)) return;
-
-        //    _isIconDragging = true;
-        //    var deferral = e.GetDeferral();
-        //    try {
-        //        string appDataPath = AppPaths.BaseDataPath;
-        //        string fullShortcutPath = Path.GetFullPath(
-        //            Path.Combine(appDataPath, "Groups", draggedItem.GroupName, $"{draggedItem.GroupName}.lnk"));
-
-        //        if (!File.Exists(fullShortcutPath)) {
-        //            _isIconDragging = false;
-        //            return;
-        //        }
-
-        //        var storageFile = await StorageFile.GetFileFromPathAsync(fullShortcutPath);
-        //        e.Data.SetStorageItems(new List<IStorageItem> { storageFile });
-        //        e.AllowedOperations = DataPackageOperation.Link;
-        //        e.Data.RequestedOperation = DataPackageOperation.Link;
-
-        //    }
-        //    catch (Exception ex) {
-        //        _isIconDragging = false;
-        //        Debug.WriteLine($"GroupIcon drag error: {ex.Message}");
-        //    }
-        //    finally {
-        //        deferral.Complete();
-        //    }
-        //}
         private async void GroupIcon_DragStarting(UIElement sender, DragStartingEventArgs e) {
             if (((FrameworkElement)sender).DataContext is not GroupItem draggedItem) return;
             if (string.IsNullOrWhiteSpace(draggedItem.GroupName)) return;
@@ -896,25 +592,8 @@ namespace AppGroup {
             _isIconDragging = true;
             var deferral = e.GetDeferral();
             try {
-                string appDataPath = AppPaths.BaseDataPath;
-                string fullShortcutPath = Path.GetFullPath(
-                    Path.Combine(appDataPath, "Groups", draggedItem.GroupName, $"{draggedItem.GroupName}.lnk"));
-
-                if (!File.Exists(fullShortcutPath)) {
-                    _isIconDragging = false;
-                    return;
-                }
-
-                // StorageFile.GetFileFromPathAsync can throw UNABLE_TO_MASK_PATH for files
-                // outside trusted locations (e.g. a portable exe's own folder). Stage a copy
-                // in %Temp% before handing it to the drag broker.
-                string dragTempDir = Path.Combine(Path.GetTempPath(), "AppGroup", "DragTemp");
-                Directory.CreateDirectory(dragTempDir);
-                string tempShortcutPath = Path.Combine(dragTempDir, $"{draggedItem.GroupName}.lnk");
-                File.Copy(fullShortcutPath, tempShortcutPath, overwrite: true);
-                _tempDragFiles[draggedItem.GroupId] = tempShortcutPath;
-
-                var storageFile = await StorageFile.GetFileFromPathAsync(tempShortcutPath);
+                string path = JsonConfigHelper.EnsureShortcut(draggedItem.GroupId);
+                var storageFile = await StorageFile.GetFileFromPathAsync(path);
                 e.Data.SetStorageItems(new List<IStorageItem> { storageFile });
                 e.AllowedOperations = DataPackageOperation.Link;
                 e.Data.RequestedOperation = DataPackageOperation.Link;
@@ -958,36 +637,13 @@ namespace AppGroup {
                 var selected = importDialog.GetSelected();
                 if (selected.Count == 0) return;
                 // Duplicate protection
-                var duplicates = TbgImporter.FindDuplicates(selected);
-                if (duplicates.Any()) {
-                    var msg = "The following groups already exist and will be overwritten:\n\n"
-                              + string.Join("\n", duplicates.Select(n => $"- {n}"))
-                              + "\n\nDo you want to continue?";
-
-                    var overwriteDialog = new ContentDialog {
-                        Title = "Groups Will Be Overwritten",
-                        Content = new ScrollViewer {
-                            MaxHeight = 400,
-                            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                            Content = new TextBlock { Text = msg, TextWrapping = TextWrapping.Wrap }
-                        },
-                        PrimaryButtonText = "Continue",
-                        CloseButtonText = "Cancel",
-                        DefaultButton = ContentDialogButton.Primary,
-                        XamlRoot = this.Content.XamlRoot
-                    };
-
-                    var result = await overwriteDialog.ShowAsync();
-                    if (result != ContentDialogResult.Primary) return;
-                }
-
-                int count = await TbgImporter.ImportSelectedAsync(selected);
+                var import = await TbgImporter.ImportSelectedAsync(selected);
 
 
                 await LoadGroupsAsync();
                 var doneDialog = new ContentDialog {
                     Title = "Import Complete",
-                    Content = $"Imported {count} group{(count == 1 ? "" : "s")} from TaskbarGroups.",
+                    Content = $"Added {import.Added.Count} groups, including {import.Copies} conflict copies. Skipped {import.Skipped} identical groups.",
                     CloseButtonText = "OK",
                     XamlRoot = this.Content.XamlRoot
                 };
@@ -1008,31 +664,32 @@ namespace AppGroup {
         //    // nothing to clean up
         //}
         private void GroupIcon_DropCompleted(UIElement sender, DropCompletedEventArgs e) {
-            // Fix: do NOT delete the temp .lnk. A Link-type drop makes the shell create
-            // a new shortcut pointing back at this file, so deleting it leaves that shortcut
-            // dangling (Windows can't find ...\DragTemp\{name}.lnk). File.Copy(overwrite:true)
-            // in GroupIcon_DragStarting keeps it in sync on the next drag, so there's nothing
-            // to clean up here.
-            if (((FrameworkElement)sender).DataContext is GroupItem draggedItem)
-                _tempDragFiles.Remove(draggedItem.GroupId);
+            _isIconDragging = false;
         }
+
         private async void DuplicateButton_Click(object sender, RoutedEventArgs e) {
             if (sender is MenuFlyoutItem menuItem && menuItem.DataContext is GroupItem selectedGroup) {
-                string filePath = JsonConfigHelper.GetDefaultConfigPath();
-                JsonConfigHelper.DuplicateGroupInJson(filePath, selectedGroup.GroupId);
+                try {
+                    string id = JsonConfigHelper.Store.Duplicate(selectedGroup.GroupId);
+                    JsonConfigHelper.EnsureShortcut(id);
+                }
+                catch (Exception ex) { await ReportError(ex); }
                 await LoadGroupsAsync();
             }
         }
 
-        private void OpenLocationButton_Click(object sender, RoutedEventArgs e) {
+        private async void OpenLocationButton_Click(object sender, RoutedEventArgs e) {
             if (sender is MenuFlyoutItem menuItem && menuItem.DataContext is GroupItem selectedGroup)
-                JsonConfigHelper.OpenGroupFolder(selectedGroup.GroupId);
+                try {
+                    string link = JsonConfigHelper.EnsureShortcut(selectedGroup.GroupId);
+                    Process.Start("explorer.exe", $"/select,\"{link}\"");
+                }
+                catch (Exception ex) { await ReportError(ex); }
         }
 
         private void GroupListView_SelectionChanged(object sender, SelectionChangedEventArgs e) {
             if (GroupListView.SelectedItem is GroupItem selectedGroup) {
-                EditGroupWindow editGroupWindow = new EditGroupWindow(selectedGroup.GroupId);
-                editGroupWindow.Activate();
+                EditGroupHelper.Activate(selectedGroup.GroupId);
             }
         }
     }

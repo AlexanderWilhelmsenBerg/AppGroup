@@ -31,6 +31,8 @@
         <!-- Content -->
         <StackPanel Spacing="8">
 
+            <TextBlock Margin="20,0" TextWrapping="Wrap" MaxWidth="400"
+                       Text="Only import trusted backups. Identical groups are skipped. Conflicting groups are added as separate copies."/>
             <ScrollViewer MaxHeight="400" Padding="20,10,20,10" VerticalScrollBarVisibility="Auto">
                 <ListView x:Name="GroupListView"
                           MaxHeight="380"
@@ -66,6 +68,7 @@
                                 <!-- Group info -->
                                 <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding GroupName}" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Details}" FontSize="11"/>
                                     <StackPanel Orientation="Horizontal">
                                         <ItemsControl ItemsSource="{Binding PathIcons}">
                                             <ItemsControl.ItemTemplate>

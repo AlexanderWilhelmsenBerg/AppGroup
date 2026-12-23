@@ -1,55 +1,15 @@
-﻿using Microsoft.UI.Windowing;
-using System;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
-using System.Text;
-using Microsoft.UI;
-using Windows.UI.WindowManagement;
-using Microsoft.UI.Xaml;
+﻿using System;
 
-namespace AppGroup {
-    public class EditGroupHelper {
-        private readonly string windowTitle;
-        private readonly int groupId;
-        private readonly string groupIdFilePath;
-        private readonly string logFilePath;
+namespace AppGroup;
 
-        
-
-        public EditGroupHelper(string windowTitle, int groupId) {
-            this.windowTitle = windowTitle;
-            this.groupId = groupId;
-            
-        }
-
-        public bool IsExist() {
-            IntPtr hWnd = NativeMethods.FindWindow(null, windowTitle);
-            return hWnd != IntPtr.Zero;
-        }
-
-        public void Activate() {
-            IntPtr hWnd = NativeMethods.FindWindow(null, windowTitle);
-            if (hWnd != IntPtr.Zero) {
-                // Write to file FIRST so EditGroupWindow_Activated reads correct id
-                SaveGroupIdToFile(groupId.ToString());
-                NativeMethods.SendString(hWnd, $"__SHOW_EDIT__|{groupId}");
-            }
-        }
-
-        private void SaveGroupIdToFile(string groupId) {
-            try {
-                string filePath = Path.Combine(AppPaths.BaseDataPath, "lastEdit");
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath) ?? "");
-                File.WriteAllText(filePath, groupId);
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Failed to save group ID: {ex.Message}");
-            }
-        }
-
-
-
+internal static class EditGroupHelper
+{
+    // The message carries the whole request. No shared lastEdit file can race a second activation.
+    public static bool Activate(string? id = null)
+    {
+        IntPtr window = NativeMethods.FindWindow(null, "Edit Group");
+        if (window == IntPtr.Zero) return false;
+        NativeMethods.SendString(window, $"__SHOW_EDIT__|{id ?? "new"}");
+        return true;
     }
 }

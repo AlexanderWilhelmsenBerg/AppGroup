@@ -1,4 +1,4 @@
-﻿using IWshRuntimeLibrary;
+﻿using System.Text.Json.Nodes;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -27,17 +27,24 @@ using File = System.IO.File;
 
 namespace AppGroup {
     public class PathData {
-        public string Tooltip { get; set; }
-        public string Args { get; set; }
-        public string Icon { get; set; }
+        public required string Id { get; init; }
+        public string Target { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string Arguments { get; set; } = string.Empty;
+        public string WorkingDirectory { get; set; } = string.Empty;
+        public string Icon { get; set; } = string.Empty;
+        public bool RunAsAdministrator { get; set; }
+        public string Type { get; set; } = "launch";
+        public string? SubgroupId { get; set; }
+        public string? AppIdentity { get; set; }
     }
 
     public class GroupData {
-        public required string GroupIcon { get; set; }
+        public string Id { get; set; } = string.Empty;
+        public string GroupIcon { get; set; } = "";
         public required string GroupName { get; set; }
         public bool GroupHeader { get; set; }
         public int GroupCol { get; set; }
-        public int GroupId { get; set; }
         public bool ShowLabels { get; set; } = false;
         public int LabelSize { get; set; } = 12;
         public string LabelPosition { get; set; } = "Bottom";
@@ -46,19 +53,20 @@ namespace AppGroup {
 
      public   bool ShowOnTray { get; set; } = false;
         public string SortMode { get; set; } = "Manual";
-        public Dictionary<string, PathData> Path { get; set; }
+        public List<PathData> Items { get; set; } = new();
     }
 
     public class PopupItem : INotifyPropertyChanged {
-        public string Path { get; set; }
-        public string Name { get; set; }
-        public string ToolTip { get; set; }
-        public string Args { get; set; }
-        public string IconPath { get; set; }
-        public string CustomIconPath { get; set; }
+        public required string ItemId { get; init; }
+        public string Path { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string ToolTip { get; set; } = "";
+        public string Args { get; set; } = "";
+        public string? IconPath { get; set; }
+        public string? CustomIconPath { get; set; }
 
-        private BitmapImage _icon;
-        public BitmapImage Icon {
+        private BitmapImage? _icon;
+        public BitmapImage? Icon {
             get => _icon;
             set {
                 if (_icon != value) {
@@ -69,7 +77,12 @@ namespace AppGroup {
         }
         public event PropertyChangedEventHandler? PropertyChanged;
         public bool IsSubgroup { get; set; }
-        public string SubgroupName { get; set; }
+        public string SubgroupName { get; set; } = "";
+        public string WorkingDirectory { get; set; } = string.Empty;
+        public bool RunAsAdministrator { get; set; }
+        public string Type { get; set; } = "launch";
+        public string? SubgroupId { get; set; }
+        public string? AppIdentity { get; set; }
       
     }
 
@@ -85,8 +98,6 @@ namespace AppGroup {
         private bool _hasBeenLoaded = false;
 
         private IntPtr _hwnd;
-        private IntPtr _oldWndProc;
-        private NativeMethods.WndProcDelegate _newWndProc;
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions {
             PropertyNameCaseInsensitive = true,
@@ -96,32 +107,30 @@ namespace AppGroup {
         private readonly Dictionary<int, EditGroupWindow> _openEditWindows = new Dictionary<int, EditGroupWindow>();
         private readonly WindowHelper _windowHelper;    
         private ObservableCollection<PopupItem> PopupItems = new ObservableCollection<PopupItem>();
-        private Dictionary<string, GroupData> _groups;
-        private GridView _gridView;
-        private PopupItem _clickedItem;
-        private int _groupId;
-        internal string _groupFilter = null;
+        private Dictionary<string, GroupData> _groups = new();
+        private GridView? _gridView;
+        private PopupItem? _clickedItem;
+        internal string _groupFilter;
         private NativeMethods.POINT? _receivedCursorPos;
-        private string _json = "";
-        private bool _anyGroupDisplayed;
-        private DataTemplate _itemTemplate;
-        private DataTemplate _itemTemplateWithLabel;
-        private DataTemplate _itemTemplateHorizontalLabel;
-        private ItemsPanelTemplate _panelTemplate;
-        private ItemsPanelTemplate _panelTemplateWithLabel;
-        private ItemsPanelTemplate _panelTemplateHorizontalLabel;
+        private JsonObject _snapshot = new();
+        private DataTemplate? _itemTemplate;
+        private DataTemplate? _itemTemplateWithLabel;
+        private DataTemplate? _itemTemplateHorizontalLabel;
+        private ItemsPanelTemplate? _panelTemplate;
+        private ItemsPanelTemplate? _panelTemplateWithLabel;
+        private ItemsPanelTemplate? _panelTemplateHorizontalLabel;
         private string _sortMode = "Manual";
         private bool _showLabels = false;
         private int _labelSize = DEFAULT_LABEL_SIZE;
         private string _labelPosition = DEFAULT_LABEL_POSITION;
         private int _currentColumns = 1;
 
-        private string _originalIconPath;
-        private string _iconWithBackgroundPath;
-        private string iconGroup;
-        private static string _cachedAppFolderPath;
-        private static string _cachedLastOpenPath;
-        private UISettings _uiSettings;
+        private string? _originalIconPath;
+        private string? _iconWithBackgroundPath;
+        private string iconGroup = "";
+        private static string? _cachedAppFolderPath;
+        private static string? _cachedLastOpenPath;
+        private UISettings? _uiSettings;
         private bool _isUISettingsSubscribed = false;
 
         
@@ -129,11 +138,11 @@ namespace AppGroup {
         private readonly List<Task> _backgroundTasks = new List<Task>();
 
         private bool useFileMode = false;
-        private NativeMethods.SubclassProc _subclassProc;
+        private NativeMethods.SubclassProc? _subclassProc;
         private const int SUBCLASS_ID = 1;
         private readonly Dictionary<string, PopupWindow> _openSubPopups = new Dictionary<string, PopupWindow>();
         private PopupWindow? _parentPopup = null;
-        private Storyboard _entranceStoryboard;
+        private Storyboard? _entranceStoryboard;
         private bool _entranceStarted = false;  
         private bool _wasLaunchedFromTaskbar = false;
 
@@ -142,14 +151,14 @@ namespace AppGroup {
         private bool _isClosing = false;
         private readonly CancellationTokenSource _windowCts = new CancellationTokenSource();
         private static readonly SemaphoreSlim _iconLoadSemaphore = new SemaphoreSlim(6, 6);
-        private static BitmapImage _placeholderIcon;
+        private static BitmapImage? _placeholderIcon;
 
         private static NativeMethods.POINT _lastClickPos;
         private static IntPtr _mouseHookHandle;
-        private static NativeMethods.LowLevelMouseProc _mouseHookProc;
+        private static NativeMethods.LowLevelMouseProc? _mouseHookProc;
 
 
-        public PopupWindow(string groupFilter = null) {
+        public PopupWindow(string groupFilter) {
             InitializeComponent();
 
             if (_mouseHookHandle == IntPtr.Zero) {
@@ -189,48 +198,48 @@ namespace AppGroup {
             this.AppWindow.IsShownInSwitchers = false;
             this.Activated += Window_Activated;
         }
+        private static bool GroupMatches(GroupData group, string selector) =>
+            string.Equals(group.Id, selector, StringComparison.OrdinalIgnoreCase);
+
+        private KeyValuePair<string, GroupData> FindGroupBySelector(string selector) {
+            if (_groups == null || string.IsNullOrWhiteSpace(selector)) return default;
+            return _groups.FirstOrDefault(pair => GroupMatches(pair.Value, selector));
+        }
+
+        private static int GetItemCount(GroupData group) => group.Items.Count;
+
+        private async Task ReadGroupsAsync() {
+            var root = await Task.Run(JsonConfigHelper.ReadCurrentRoot);
+            _snapshot = root;
+            _groups = AppGroupConfigSchema.EnumerateGroups(root).ToDictionary(
+                pair => GroupStore.Id(pair.Value), pair => pair.Value.Deserialize<GroupData>(JsonOptions)!,
+                StringComparer.OrdinalIgnoreCase);
+        }
+
         internal async Task PreloadSubgroupsAsync(CancellationToken token = default) {
             try {
                 if (_groups == null || string.IsNullOrEmpty(_groupFilter)) return;
 
                 // Find current group's items
                 var match = _groups.FirstOrDefault(g =>
-                    g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
+                    GroupMatches(g.Value, _groupFilter));
                 if (match.Key == null) return;
 
                 // Collect subgroup names from path entries
-                var subgroupNames = new List<string>();
-                foreach (var pathEntry in match.Value.Path) {
-                    string path = pathEntry.Key;
-                    if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) {
-                        try {
-                            IWshShell shell = new WshShell();
-                            IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(path);
-                            string comment = shortcut.Description;
-                            if (!string.IsNullOrEmpty(comment) &&
-                                comment.EndsWith("- AppGroup Shortcut", StringComparison.OrdinalIgnoreCase)) {
-                                string subgroupName = comment.Replace("- AppGroup Shortcut", "").Trim();
-                                subgroupNames.Add(subgroupName);
-                            }
-                        }
-                        catch (Exception ex) {
-                            Debug.WriteLine($"PreloadSubgroups shortcut read error: {ex.Message}");
-                        }
-                    }
-                }
+                var subgroupNames = match.Value.Items.Select(item => item.SubgroupId).OfType<string>();
 
                 // Warm icon cache for each subgroup (background only, no UI)
                 foreach (string subgroupName in subgroupNames) {
                     if (token.IsCancellationRequested) return;
 
                     var subMatch = _groups.FirstOrDefault(g =>
-                        g.Value.GroupName.Equals(subgroupName, StringComparison.OrdinalIgnoreCase));
+                        GroupMatches(g.Value, subgroupName));
                     if (subMatch.Key == null) continue;
 
-                    foreach (var path in subMatch.Value.Path.Keys) {
+                    foreach (var path in subMatch.Value.Items.Select(item => item.Target)) {
                         if (token.IsCancellationRequested) return;
                         string p = path;
-                        _ = Task.Run(() => IconCache.GetIconPathAsync(p), token);
+                        await Task.Run(() => IconCache.GetIconPathAsync(p), token);
                     }
                 }
             }
@@ -241,18 +250,15 @@ namespace AppGroup {
         internal async Task PreloadLastGroupAsync() {
             try {
                 string configPath = JsonConfigHelper.GetDefaultConfigPath();
-                _groups = await Task.Run(() => {
-                    string json = JsonConfigHelper.ReadJsonFromFile(configPath);
-                    return JsonSerializer.Deserialize<Dictionary<string, GroupData>>(json, JsonOptions);
-                });
+                await ReadGroupsAsync();
                 if (_groups == null || string.IsNullOrEmpty(_groupFilter)) return;
 
                 var match = _groups.FirstOrDefault(g =>
-                    g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
+                    GroupMatches(g.Value, _groupFilter));
                 if (match.Key == null) return;
 
                 // Existing: warm main group icons
-                foreach (var path in match.Value.Path.Keys) {
+                foreach (var path in match.Value.Items.Select(item => item.Target)) {
                     string p = path;
                     _ = Task.Run(() => IconCache.GetIconPathAsync(p));
                 }
@@ -490,10 +496,9 @@ namespace AppGroup {
         private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, IntPtr dwRefData) {
             if (msg == NativeMethods.WM_COPYDATA) {
                 try {
-                    NativeMethods.COPYDATASTRUCT cds = (NativeMethods.COPYDATASTRUCT)Marshal.PtrToStructure(
-                        lParam, typeof(NativeMethods.COPYDATASTRUCT));
+                    NativeMethods.COPYDATASTRUCT cds = Marshal.PtrToStructure<NativeMethods.COPYDATASTRUCT>(lParam);
                     if (cds.dwData == (IntPtr)100) {
-                        string raw = Marshal.PtrToStringUni(cds.lpData);
+                        string raw = Marshal.PtrToStringUni(cds.lpData) ?? "";
                         string groupName = raw;
                         NativeMethods.POINT? parsedClickPos = null;
 
@@ -507,6 +512,10 @@ namespace AppGroup {
                         }
 
                         this.DispatcherQueue.TryEnqueue(async () => {
+                            if (!AppGroupConfigSchema.ValidId(groupName)) {
+                                ShowErrorDialog("Outdated group request. Restart AppGroup and re-pin the group.");
+                                return;
+                            }
                             _groupFilter = groupName;
                             _receivedCursorPos = parsedClickPos ?? _lastClickPos;
                             await LoadConfiguration();
@@ -522,7 +531,7 @@ namespace AppGroup {
 
         private void UpdateMainGridBackground(UISettings uiSettings) {
             var settings = SettingsHelper.GetCurrentSettings();
-            string popupTheme = settings?.PopupTheme ?? "WindowsMode";
+            string popupTheme = settings.PopupTheme ?? "WindowsMode";
 
             // Accent color only applies to WindowsMode (it's a Windows/taskbar-level setting)
             if (popupTheme == "WindowsMode"
@@ -560,7 +569,7 @@ namespace AppGroup {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key != null) {
-                object value = key.GetValue("SystemUsesLightTheme");
+                object? value = key.GetValue("SystemUsesLightTheme");
                 bool isLight = value != null && (int)value == 1;
                 return isLight ? ElementTheme.Light : ElementTheme.Dark;
             }
@@ -572,7 +581,7 @@ namespace AppGroup {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key != null) {
-                object value = key.GetValue("AppsUseLightTheme");
+                object? value = key.GetValue("AppsUseLightTheme");
                 bool isLight = value != null && (int)value == 1;
                 return isLight ? ElementTheme.Light : ElementTheme.Dark;
             }
@@ -583,7 +592,7 @@ namespace AppGroup {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
             if (key != null) {
-                object value = key.GetValue("ColorPrevalence");
+                object? value = key.GetValue("ColorPrevalence");
                 if (value != null && (int)value == 1) return true;
             }
             return false;
@@ -670,22 +679,28 @@ namespace AppGroup {
         private async Task LoadConfiguration() {
           
             if (Interlocked.CompareExchange(ref _isLoadingConfig, 1, 0) != 0) return;
+            string requestedId = _groupFilter;
             try {
                 string configPath = JsonConfigHelper.GetDefaultConfigPath();
                 
-                _groups = await Task.Run(() => {
-                    string json = JsonConfigHelper.ReadJsonFromFile(configPath);
-                    return JsonSerializer.Deserialize<Dictionary<string, GroupData>>(json, JsonOptions);
-                });
+                await ReadGroupsAsync();
+                if (_groupFilter != requestedId) return;
                 _lastConfigLoad = File.GetLastWriteTime(configPath);
 
+                if (!_groups.ContainsKey(_groupFilter)) {
+                    PopupItems.Clear();
+                    if (_groupFilter != "Popup Window")
+                        ShowErrorDialog("Group missing. Open AppGroup and re-pin the intended group.");
+                    return;
+                }
                 if (_groups != null) {
                     await InitializeWindow();
+                    if (_groupFilter != requestedId) return;
                     await CreateDynamicContent();
 
                     if (!string.IsNullOrEmpty(_groupFilter)) {
                         var filteredGroup = _groups.FirstOrDefault(g =>
-                            g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
+                            GroupMatches(g.Value, _groupFilter));
                         if (filteredGroup.Key != null) {
                             string headerPosition = filteredGroup.Value.HeaderPosition ?? "Top";
                             string layout = filteredGroup.Value.Layout ?? "Default";
@@ -700,10 +715,11 @@ namespace AppGroup {
                 }
             }
             catch (Exception ex) {
-                Debug.WriteLine($"Error loading configuration: {ex.Message}");
+                ShowErrorDialog($"Could not load the group. Check appgroups.json and reopen it. {ex.Message}");
             }
             finally {
                 Interlocked.Exchange(ref _isLoadingConfig, 0);
+                if (_groupFilter != requestedId) await LoadConfiguration();
             }
         }
 
@@ -712,23 +728,17 @@ namespace AppGroup {
             PopupItems.Clear();
             GridPanel.Children.Clear();
             HeaderText.Text = "";
-            _anyGroupDisplayed = false;
             GridPanel.RenderTransform = null;
             GridPanel.Opacity = 0;
             _iconLoadCts.Cancel();
             _iconLoadCts = new CancellationTokenSource();
 
-            // Fix: snapshot _groups locally. The field can be nulled by a concurrent
-            // deactivation/cleanup (queued via DispatcherQueue) while this loop is
-            // suspended at the `await LoadGridItems` below, during rapid open/close.
             var groupsSnapshot = _groups;
             if (groupsSnapshot == null) return;
 
             foreach (var group in groupsSnapshot) {
-                if (_groupFilter != null && !group.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase))
+                if (!GroupMatches(group.Value, _groupFilter))
                     continue;
-
-                _anyGroupDisplayed = true;
 
                 if (group.Value.GroupHeader) {
                     Header.Visibility = Visibility.Visible;
@@ -741,8 +751,8 @@ namespace AppGroup {
                 }
 
                 bool useHorizontalLabels = _showLabels && _labelPosition == "Right";
-                DataTemplate selectedItemTemplate;
-                ItemsPanelTemplate selectedPanelTemplate;
+                DataTemplate? selectedItemTemplate;
+                ItemsPanelTemplate? selectedPanelTemplate;
 
                 if (useHorizontalLabels) {
                     selectedItemTemplate = _itemTemplateHorizontalLabel;
@@ -775,27 +785,16 @@ namespace AppGroup {
                 _gridView.ItemClick += GridView_ItemClick;
 
                 var currentGridView = _gridView;
-                await LoadGridItems(group.Value.Path);
-                if (currentGridView == null) return;
+                await LoadGridItems(group.Value.Items);
+                if (!GroupMatches(group.Value, _groupFilter)) return;
 
                 currentGridView.ItemsSource = PopupItems;
                 GridPanel.Children.Add(currentGridView);
                 _gridView = currentGridView;
 
-                if (!_anyGroupDisplayed) {
-                    GridPanel.Children.Add(new TextBlock {
-                        Text = $"No group found matching '{_groupFilter}'",
-                        Margin = new Thickness(10),
-                        TextWrapping = TextWrapping.Wrap,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        TextAlignment = TextAlignment.Center
-                    });
-                    this.AppWindow.Resize(new SizeInt32(250, 120));
-                }
             }
         }
 
-        
         private void UnsubscribeGridViewHandlers() {
             if (_gridView != null) {
                 _gridView.RightTapped -= GridView_RightTapped;
@@ -816,12 +815,11 @@ namespace AppGroup {
             _currentColumns = 1;
 
             if (!string.IsNullOrEmpty(_groupFilter) && _groups.Values.Any(g =>
-                g.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase))) {
-                var filteredGroup = _groups.FirstOrDefault(g =>
-                    g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
+                GroupMatches(g, _groupFilter))) {
+                var filteredGroup = FindGroupBySelector(_groupFilter);
 
-                maxPathItems = filteredGroup.Value.Path.Count;
-                maxColumns = filteredGroup.Value.GroupCol;
+                maxPathItems = GetItemCount(filteredGroup.Value);
+                maxColumns = Math.Max(1, filteredGroup.Value.GroupCol);
                 groupHeader = filteredGroup.Value.GroupHeader;
                 iconGroup = filteredGroup.Value.GroupIcon;
                 _showLabels = filteredGroup.Value.ShowLabels;
@@ -833,12 +831,10 @@ namespace AppGroup {
                 _sortMode = filteredGroup.Value.SortMode ?? "Manual";
 
                 if (_showLabels) CreateLabelTemplates(_labelSize);
-                if (!int.TryParse(filteredGroup.Key, out _groupId))
-                    Debug.WriteLine($"Error: Group key '{filteredGroup.Key}' is not a valid integer ID");
             }
             else {
                 foreach (var group in _groups.Values) {
-                    maxPathItems = Math.Max(maxPathItems, group.Path.Count);
+                    maxPathItems = Math.Max(maxPathItems, GetItemCount(group));
                     maxColumns = Math.Max(maxColumns, group.GroupCol);
                 }
                 _currentColumns = maxColumns;
@@ -1069,68 +1065,17 @@ namespace AppGroup {
             }
         }
 
-        private string _currentGridIconPath;
 
-        private async Task CreateGridIconFromReorder() {
-            try {
-                if (PopupItems == null || !PopupItems.Any()) return;
-
-                var filteredGroup = _groups.FirstOrDefault(g =>
-                    g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
-                if (filteredGroup.Key == null) return;
-
-                string currentIcon = filteredGroup.Value.GroupIcon;
-                if (!currentIcon.Contains("grid")) return;
-
-                int gridSize = currentIcon.Contains("grid3") ? 3 : 2;
-                var gridItems = PopupItems.Take(gridSize * gridSize).Select(item => new ExeFileModel {
-                    FileName = item.Name,
-                    FilePath = item.Path,
-                    Icon = item.Icon?.UriSource?.LocalPath ?? "",
-                    Tooltip = item.ToolTip,
-                    Args = item.Args,
-                    IconPath = item.CustomIconPath
-                }).ToList();
-
-                IconHelper iconHelper = new IconHelper();
-                string newGridIconPath = await iconHelper.CreateGridIconForPopupAsync(gridItems, gridSize, _groupFilter);
-
-                if (!string.IsNullOrEmpty(newGridIconPath)) {
-                    _currentGridIconPath = newGridIconPath;
-                    await UpdateShortcutAndConfig(newGridIconPath, gridSize);
-                }
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Error creating grid icon: {ex.Message}");
-            }
-        }
-
-        private async Task UpdateShortcutAndConfig(string newIconPath, int gridSize) {
-            try {
-                string localAppDataPath = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string groupsFolder = Path.Combine(localAppDataPath, "AppGroup", "Groups");
-                string groupFolder = Path.Combine(groupsFolder, _groupFilter);
-                if (!Directory.Exists(groupFolder)) return;
-
-                string shortcutPath = Path.Combine(groupFolder, $"{_groupFilter}.lnk");
-                if (File.Exists(shortcutPath)) {
-                    IWshShell wshShell = new WshShell();
-                    IWshShortcut shortcut = (IWshShortcut)wshShell.CreateShortcut(shortcutPath);
-                    shortcut.IconLocation = newIconPath;
-                    shortcut.Save();
-                }
-
-                await UpdateJsonConfiguration(newIconPath, gridSize);
-
-                bool isPinned = await TaskbarManager.IsShortcutPinnedToTaskbar(_groupFilter);
-                if (isPinned) {
-                    await TaskbarManager.UpdateTaskbarShortcutIcon(_groupFilter, newIconPath);
-                    TaskbarManager.TryRefreshTaskbarWithoutRestartAsync();
-                }
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Error updating shortcut and config: {ex.Message}");
-            }
+        private Task<string> CreateGridIconFromReorder(string id, int gridSize) {
+            var gridItems = PopupItems.Take(gridSize * gridSize).Select(item => new ExeFileModel {
+                FileName = item.Name,
+                FilePath = item.Path,
+                Icon = item.Icon?.UriSource?.LocalPath ?? "",
+                Tooltip = item.ToolTip,
+                Args = item.Args,
+                IconPath = item.CustomIconPath
+            }).ToList();
+            return new IconHelper().CreateGridIconForPopupAsync(gridItems, gridSize, id);
         }
 
         private void ApplyGroupLayout(string headerPosition, string layout, bool groupHeader = false) {
@@ -1184,78 +1129,30 @@ namespace AppGroup {
             }
         }
 
-        private async Task UpdateJsonConfiguration(string newIconPath, int gridSize) {
-            try {
-                var filteredGroup = _groups.FirstOrDefault(g =>
-                    g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
-                if (filteredGroup.Key == null) return;
-                if (!int.TryParse(filteredGroup.Key, out int groupId)) return;
-
-                Dictionary<string, (string tooltip, string args, string icon)> reorderedPaths =
-                    PopupItems.ToDictionary(
-                        item => item.Path,
-                        item => (item.ToolTip, item.Args, item.CustomIconPath ?? ""));
-
-                JsonConfigHelper.AddGroupToJson(
-                    JsonConfigHelper.GetDefaultConfigPath(),
-                    groupId, filteredGroup.Value.GroupName, filteredGroup.Value.GroupHeader,
-                    newIconPath, filteredGroup.Value.GroupCol,
-                    filteredGroup.Value.ShowLabels,
-                    filteredGroup.Value.LabelSize > 0 ? filteredGroup.Value.LabelSize : DEFAULT_LABEL_SIZE,
-                    filteredGroup.Value.LabelPosition ?? DEFAULT_LABEL_POSITION,
-                    filteredGroup.Value.HeaderPosition ?? "Top",
-                    filteredGroup.Value.Layout ?? "Default",
-                    filteredGroup.Value.ShowOnTray,
-                      filteredGroup.Value.SortMode ?? "Manual",
-                    reorderedPaths);
-
-                string configPath = JsonConfigHelper.GetDefaultConfigPath();
-                _json = JsonConfigHelper.ReadJsonFromFile(configPath);
-                _groups = JsonSerializer.Deserialize<Dictionary<string, GroupData>>(_json, JsonOptions);
-            }
-            catch (Exception ex) {
-                Debug.WriteLine($"Error updating JSON configuration: {ex.Message}");
-            }
-        }
-
         private async void GridView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args) {
             try {
-                if (_groups == null || string.IsNullOrEmpty(_groupFilter)) return;
-
-                var filteredGroup = _groups.FirstOrDefault(g =>
-                    g.Value.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
+                if (args.DropResult != Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move ||
+                    _sortMode == "Alphabetical") return;
+                var filteredGroup = FindGroupBySelector(_groupFilter);
                 if (filteredGroup.Key == null) return;
-
-                Dictionary<string, (string tooltip, string args, string icon)> newPathOrder =
-                    PopupItems.ToDictionary(
-                        item => item.Path,
-                        item => (item.ToolTip, item.Args, item.CustomIconPath ?? ""));
-
-                if (!int.TryParse(filteredGroup.Key, out int groupId)) return;
-
-                string currentIcon = filteredGroup.Value.GroupIcon;
-                if (currentIcon.Contains("grid")) {
-                    await CreateGridIconFromReorder();
-                }
-                else {
-                    JsonConfigHelper.AddGroupToJson(
-                        JsonConfigHelper.GetDefaultConfigPath(),
-                        groupId, filteredGroup.Value.GroupName, filteredGroup.Value.GroupHeader,
-                        filteredGroup.Value.GroupIcon, filteredGroup.Value.GroupCol,
-                        filteredGroup.Value.ShowLabels,
-                        filteredGroup.Value.LabelSize > 0 ? filteredGroup.Value.LabelSize : DEFAULT_LABEL_SIZE,
-                        filteredGroup.Value.LabelPosition ?? DEFAULT_LABEL_POSITION,
-                        filteredGroup.Value.HeaderPosition ?? "Top",
-                        filteredGroup.Value.Layout ?? "Default",
-                          filteredGroup.Value.ShowOnTray,
-                            filteredGroup.Value.SortMode ?? "Manual",
-                        newPathOrder);
+                string id = filteredGroup.Value.Id;
+                var expected = GroupStore.RequireGroup(_snapshot, id);
+                var order = PopupItems.Select(item => item.ItemId).ToArray();
+                string? icon = null;
+                string current = filteredGroup.Value.GroupIcon ?? "";
+                if (current.Contains("grid")) {
+                    icon = await CreateGridIconFromReorder(id, current.Contains("grid3") ? 3 : 2);
+                    if (string.IsNullOrEmpty(icon)) icon = null;
                 }
 
-                _json = File.ReadAllText(JsonConfigHelper.GetDefaultConfigPath());
+                JsonConfigHelper.Store.ReorderItems(id, expected, order, icon);
+                if (id == _groupFilter) await ReadGroupsAsync();
+                if (icon != null) {
+                    JsonConfigHelper.EnsureShortcut(id);
+                    await TaskbarManager.UpdateTaskbarShortcutIcon(id, icon);
+                }
             }
             catch (Exception ex) {
-                Debug.WriteLine($"Error in GridView_DragItemsCompleted: {ex.Message}");
                 ShowErrorDialog($"Failed to save new item order: {ex.Message}");
             }
         }
@@ -1272,107 +1169,46 @@ namespace AppGroup {
             return Path.GetFileNameWithoutExtension(filePath);
         }
 
-        private async Task LoadGridItems(Dictionary<string, PathData> pathsWithProperties) {
-            // Fix: WshShell/IWshShortcut is a COM automation object. Reading it from a
-            // Task.Run thread-pool thread (MTA, uninitialized apartment) intermittently
-            // fails, which silently left IsSubgroup=false and made nested-group icons
-            // launch as a regular app instead of opening the sub-popup. Read shortcut
-            // comments here on the calling (UI) thread instead, before handing off to
-            // Task.Run for the rest of the item-building work.
-            var subgroupInfo = new Dictionary<string, (bool isSubgroup, string subgroupName)>();
-            foreach (var path in pathsWithProperties.Keys) {
-                if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) continue;
-                try {
-                    IWshShell shell = new WshShell();
-                    IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(path);
-                    string comment = shortcut.Description;
-                    if (!string.IsNullOrEmpty(comment) &&
-                        comment.EndsWith("- AppGroup Shortcut", StringComparison.OrdinalIgnoreCase)) {
-                        subgroupInfo[path] = (true, comment.Replace("- AppGroup Shortcut", "").Trim());
-                    }
-                }
-                catch (Exception ex) {
-                    Debug.WriteLine($"Failed to read shortcut comment: {ex.Message}");
-                }
-            }
-
+        private async Task LoadGridItems(IReadOnlyList<PathData> persistedItems) {
+            var groups = _groups;
             var items = await Task.Run(() => {
                 var result = new List<PopupItem>();
-                foreach (var pathEntry in pathsWithProperties) {
-                    string path = pathEntry.Key;
-                    PathData properties = pathEntry.Value;
-                    string tooltip = !string.IsNullOrEmpty(properties.Tooltip)
-                        ? properties.Tooltip : GetDisplayNameBackground(path);
-                    string customIconPath = !string.IsNullOrEmpty(properties.Icon) ? properties.Icon : null;
-
-                    var popupItem = new PopupItem {
+                foreach (PathData properties in persistedItems) {
+                    string path = properties.Target;
+                    string tooltip = !string.IsNullOrEmpty(properties.DisplayName)
+                        ? properties.DisplayName
+                        : GetDisplayNameBackground(path);
+                    string? customIconPath = !string.IsNullOrEmpty(properties.Icon) ? properties.Icon : null;
+                    if (properties.SubgroupId is string childId) {
+                        groups.TryGetValue(childId, out var child);
+                        if (string.IsNullOrWhiteSpace(properties.DisplayName))
+                            tooltip = child?.GroupName ?? "Missing subgroup";
+                        customIconPath ??= child?.GroupIcon;
+                    }
+                        var popupItem = new PopupItem {
+                        ItemId = properties.Id,
                         Path = path,
                         Name = Path.GetFileNameWithoutExtension(path),
                         ToolTip = tooltip,
                         Icon = null,
-                        Args = properties.Args ?? "",
+                        Args = properties.Arguments ?? "",
                         IconPath = customIconPath,
-                        CustomIconPath = customIconPath
+                        CustomIconPath = customIconPath,
+                        WorkingDirectory = properties.WorkingDirectory ?? string.Empty,
+                        RunAsAdministrator = properties.RunAsAdministrator,
+                        Type = properties.Type ?? "launch",
+                        SubgroupId = properties.SubgroupId,
+                        AppIdentity = properties.AppIdentity
                     };
-
-                    if (subgroupInfo.TryGetValue(path, out var info)) {
-                        popupItem.IsSubgroup = info.isSubgroup;
-                        popupItem.SubgroupName = info.subgroupName;
-                    }
-
+                    popupItem.IsSubgroup = properties.SubgroupId != null ||
+                        string.Equals(properties.Type, "subgroup", StringComparison.OrdinalIgnoreCase);
+                    popupItem.SubgroupName = properties.SubgroupId ?? "";
                     result.Add(popupItem);
                 }
                 if (_sortMode == "Alphabetical")
                     result = result.OrderBy(i => i.ToolTip, StringComparer.OrdinalIgnoreCase).ToList();
-
                 return result;
             });
-
-            //private async Task LoadGridItems(Dictionary<string, PathData> pathsWithProperties) {
-            //    var items = await Task.Run(() => {
-            //        var result = new List<PopupItem>();
-            //        foreach (var pathEntry in pathsWithProperties) {
-            //            string path = pathEntry.Key;
-            //            PathData properties = pathEntry.Value;
-            //            string tooltip = !string.IsNullOrEmpty(properties.Tooltip)
-            //                ? properties.Tooltip : GetDisplayNameBackground(path);
-            //            string customIconPath = !string.IsNullOrEmpty(properties.Icon) ? properties.Icon : null;
-
-            //            var popupItem = new PopupItem {
-            //                Path = path,
-            //                Name = Path.GetFileNameWithoutExtension(path),
-            //                ToolTip = tooltip,
-            //                Icon = null,
-            //                Args = properties.Args ?? "",
-            //                IconPath = customIconPath,
-            //                CustomIconPath = customIconPath
-            //            };
-
-            //            if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) {
-            //                try {
-            //                    IWshShell shell = new WshShell();
-            //                    IWshShortcut shortcut = (IWshShortcut)shell.CreateShortcut(path);
-            //                    string comment = shortcut.Description;
-            //                    if (!string.IsNullOrEmpty(comment) &&
-            //                        comment.EndsWith("- AppGroup Shortcut", StringComparison.OrdinalIgnoreCase)) {
-            //                        popupItem.IsSubgroup = true;
-            //                        popupItem.SubgroupName = comment.Replace("- AppGroup Shortcut", "").Trim();
-            //                    }
-            //                }
-            //                catch (Exception ex) {
-            //                    Debug.WriteLine($"Failed to read shortcut comment: {ex.Message}");
-            //                }
-            //            }
-
-
-
-            //            result.Add(popupItem);
-            //        }
-            //        if (_sortMode == "Alphabetical")
-            //            result = result.OrderBy(i => i.ToolTip, StringComparer.OrdinalIgnoreCase).ToList();
-
-            //        return result;
-            //    });
 
             var loadToken = _iconLoadCts.Token;
         var placeholder = GetOrCreatePlaceholder();
@@ -1438,8 +1274,8 @@ _ = Task.WhenAll(iconTasks);
                 if (token.IsCancellationRequested) return;
 
                 // Resolve icon file path (background thread work)
-                string iconPath;
-                string customIcon = string.IsNullOrWhiteSpace(item.CustomIconPath) ? null : item.CustomIconPath;
+                string? iconPath;
+                string? customIcon = string.IsNullOrWhiteSpace(item.CustomIconPath) ? null : item.CustomIconPath;
                 if (customIcon != null && File.Exists(customIcon)) {
                     iconPath = customIcon;
                 }
@@ -1491,7 +1327,7 @@ _ = Task.WhenAll(iconTasks);
         }
        
 
-        private System.Threading.Timer _focusTimer = null;
+        private System.Threading.Timer? _focusTimer = null;
         private DateTime _lastSubPopupOpenTime = DateTime.MinValue;
 
         //private void OpenSubPopup(string groupName) {
@@ -1527,6 +1363,10 @@ _ = Task.WhenAll(iconTasks);
         //    subPopup.Activate();
         //}
         private async void OpenSubPopup(string groupName) {
+            if (_groups == null || FindGroupBySelector(groupName).Key == null) {
+                ShowErrorDialog("The referenced subgroup no longer exists. Edit this group to repair or remove the subgroup item.");
+                return;
+            }
             var clickPos = _lastClickPos;
 
             if (_openSubPopups.TryGetValue(groupName, out var existing)) {
@@ -1620,7 +1460,7 @@ _ = Task.WhenAll(iconTasks);
             old?.Dispose();
 
             var windowCts = _windowCts; // capture so callback doesn't touch disposed object
-            System.Threading.Timer newTimer = null;
+            System.Threading.Timer? newTimer = null;
             newTimer = new System.Threading.Timer(_ => {
                 if (windowCts.IsCancellationRequested) { newTimer?.Dispose(); return; }
                 if ((DateTime.Now - _lastSubPopupOpenTime).TotalMilliseconds < 400) return;
@@ -1777,13 +1617,12 @@ _ = Task.WhenAll(iconTasks);
                             GridPanel.Children.Clear();
                             Header.Visibility = Visibility.Collapsed;
                             HeaderText.Text = "";
-                            _anyGroupDisplayed = false;
 
                             foreach (var task in _backgroundTasks.ToList())
                                 if (task.IsCompleted) { task.Dispose(); _backgroundTasks.Remove(task); }
 
-                            _groups = null;
-                            _json = "";
+                            _groups = new();
+                            _snapshot = new();
                             _clickedItem = null;
                             _gridView = null;
                         }
@@ -1807,9 +1646,10 @@ _ = Task.WhenAll(iconTasks);
                     });
 
                     if (settings.UseGrayscaleIcon) {
+                        string closingId = _groupFilter, closingIcon = iconGroup;
                         var task = Task.Run(async () => {
                             try {
-                                await TaskbarManager.UpdateTaskbarShortcutIcon(_groupFilter, iconGroup);
+                                await TaskbarManager.UpdateTaskbarShortcutIcon(closingId, closingIcon);
                                 if (!string.IsNullOrEmpty(_iconWithBackgroundPath)) {
                                     IconHelper.RemoveBackgroundIcon(_iconWithBackgroundPath);
                                     _iconWithBackgroundPath = null;
@@ -1848,7 +1688,7 @@ _ = Task.WhenAll(iconTasks);
                     try {
                         if (File.Exists(_cachedLastOpenPath)) {
                             string fileGroupFilter = File.ReadAllText(_cachedLastOpenPath).Trim();
-                            if (!string.IsNullOrEmpty(fileGroupFilter))
+                            if (AppGroupConfigSchema.ValidId(fileGroupFilter))
                                 _groupFilter = fileGroupFilter;
                         }
                     }
@@ -1863,7 +1703,7 @@ _ = Task.WhenAll(iconTasks);
                     _isUISettingsSubscribed = true;
                 }
 
-                UpdateMainGridBackground(_uiSettings);
+                if (_uiSettings != null) UpdateMainGridBackground(_uiSettings);
 
                 if (_openSubPopups.Count > 0 &&
                     (DateTime.Now - _lastSubPopupOpenTime).TotalMilliseconds > 400) {
@@ -1920,9 +1760,9 @@ _ = Task.WhenAll(iconTasks);
 
         private void TryRunAsAdmin(string path, string args) {
             try {
-                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                Type? shellType = Type.GetTypeFromProgID("Shell.Application");
                 if (shellType == null) throw new InvalidOperationException("Shell.Application COM object not found.");
-                dynamic shell = Activator.CreateInstance(shellType);
+                dynamic shell = Activator.CreateInstance(shellType) ?? throw new InvalidOperationException("Shell unavailable.");
                 shell.ShellExecute(path, args, "", "runas", 1);
             }
             catch (Exception ex) {
@@ -1933,7 +1773,7 @@ _ = Task.WhenAll(iconTasks);
 
         private void OpenFileLocation(string path) {
             try {
-                string directory = Path.GetDirectoryName(path);
+                string? directory = Path.GetDirectoryName(path);
                 if (Directory.Exists(directory))
                     System.Diagnostics.Process.Start("explorer.exe", directory);
                 else
@@ -2010,24 +1850,24 @@ _ = Task.WhenAll(iconTasks);
         }
         private async void launchAllGroup_Click(object sender, RoutedEventArgs e) {
             if (!string.IsNullOrEmpty(_groupFilter)) {
-                var matchingGroup = _groups?.Values.FirstOrDefault(g =>
-                    g.GroupName.Equals(_groupFilter, StringComparison.OrdinalIgnoreCase));
-                if (matchingGroup != null)
-                    await JsonConfigHelper.LaunchAll(matchingGroup.GroupName);
+                var matchingGroup = FindGroupBySelector(_groupFilter);
+                if (matchingGroup.Key != null)
+                    await JsonConfigHelper.LaunchAll(matchingGroup.Value.Id);
             }
         }
 
         private void EditGroup_Click(object sender, RoutedEventArgs e) {
-            EditGroupHelper editGroup = new EditGroupHelper("Edit Group", _groupId);
-            editGroup.Activate();
+            EditGroupHelper.Activate(_groupFilter);
         }
 
         private void OpenItem_Click(object sender, RoutedEventArgs e) {
-            if (_clickedItem != null) TryLaunchApp(_clickedItem.Path, _clickedItem.Args);
+            if (_clickedItem?.IsSubgroup == true) OpenSubPopup(_clickedItem.SubgroupName);
+            else if (_clickedItem != null) TryLaunchApp(_clickedItem.Path, _clickedItem.Args);
         }
 
         private void RunAsAdminItem_Click(object sender, RoutedEventArgs e) {
-            if (_clickedItem != null) TryRunAsAdmin(_clickedItem.Path, _clickedItem.Args);
+            if (_clickedItem?.IsSubgroup == true) OpenSubPopup(_clickedItem.SubgroupName);
+            else if (_clickedItem != null) TryRunAsAdmin(_clickedItem.Path, _clickedItem.Args);
         }
 
         private void OpenFileLocation_Click(object sender, RoutedEventArgs e) {

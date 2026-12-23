@@ -22,46 +22,48 @@
 
     namespace AppGroup {
         public class ExeFileModel {
-            public string FileName { get; set; }
-            public string FilePath { get; set; }
-            public string Icon { get; set; }
-            public string Tooltip { get; set; }
-            public string Args { get; set; }
-            public string IconPath { get; set; }
+            public string ItemId { get; init; } = AppGroupConfigSchema.NewStableId();
+            public string FileName { get; set; } = string.Empty;
+            public string FilePath { get; set; } = string.Empty;
+            public string? Icon { get; set; }
+            public string Tooltip { get; set; } = string.Empty;
+            public string Args { get; set; } = string.Empty;
+            public string? IconPath { get; set; }
+            public string WorkingDirectory { get; set; } = string.Empty;
+            public bool RunAsAdministrator { get; set; }
+            public string Type { get; set; } = "launch";
+            public string? SubgroupId { get; set; }
+            public string? AppIdentity { get; set; }
         }
 
         public sealed partial class EditGroupWindow : WinUIEx.WindowEx {
-            public int GroupId { get; private set; }
+            private JsonObject? _snapshot;
+            private readonly System.Threading.SemaphoreSlim _editLock = new(1, 1);
             private string selectedIconPath = string.Empty;
-            private string selectedFilePath = string.Empty;
             private ObservableCollection<ExeFileModel> ExeFiles = new ObservableCollection<ExeFileModel>();
             private bool regularIcon = true;
             private string? lastSelectedItem;
             private string? copiedImagePath;
-            private string tempIcon;           // Fix: field is now properly assigned in LoadGroupDataAsync
+            private string? tempIcon;           // Fix: field is now properly assigned in LoadGroupDataAsync
             private string? groupName;
-            private FileSystemWatcher fileWatcher;
-            private string groupIdFilePath;
-            private int? lastGroupId = null;
-            private ExeFileModel CurrentItem { get; set; }
-            private string originalItemIconPath = null;
-            private bool _isDialogRepositioning = false;
+            private string _stableGroupId = string.Empty;
+            private FileSystemWatcher? fileWatcher;
+            private ExeFileModel? CurrentItem { get; set; }
+            private string? originalItemIconPath = null;
             private bool _isLoadingData = false;  // Fix: guard against concurrent loads
 
             private const int DEFAULT_LABEL_SIZE = 12;
             private const string DEFAULT_LABEL_POSITION = "Bottom";
         private const string DEFAULT_SORT_MODE = "Manual";
         private IntPtr _hwnd;
-            private NativeMethods.SubclassProc _subclassProc;
+            private NativeMethods.SubclassProc? _subclassProc;
             private const int SUBCLASS_ID = 3;
-            private bool _isFirstActivation = true;
             private bool _wasHidden = true;
       
-            public EditGroupWindow(int groupId) {
+            public EditGroupWindow(string? groupId) {
                 this.InitializeComponent();
                 _hwnd = WindowNative.GetWindowHandle(this);
                 SubclassWindow();
-                GroupId = groupId;
 
                 this.CenterOnScreen();
 
@@ -85,7 +87,7 @@
                 // Fix: initialize fileWatcher before it can be accessed in Closed handler
                 SetupFileWatcher();
 
-                _ = LoadGroupDataAsync(GroupId);
+                _ = LoadGroupDataAsync(groupId);
                 Closed += MainWindow_Closed;
                 this.AppWindow.Closing += AppWindow_Closing;
 
@@ -112,23 +114,19 @@
             private IntPtr SubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uIdSubclass, IntPtr dwRefData) {
                 if (msg == NativeMethods.WM_COPYDATA) {
                     try {
-                        NativeMethods.COPYDATASTRUCT cds = (NativeMethods.COPYDATASTRUCT)Marshal.PtrToStructure(
-                            lParam, typeof(NativeMethods.COPYDATASTRUCT));
+                        NativeMethods.COPYDATASTRUCT cds = Marshal.PtrToStructure<NativeMethods.COPYDATASTRUCT>(lParam);
 
                         if (cds.dwData == (IntPtr)100) {
-                            string command = Marshal.PtrToStringUni(cds.lpData);
+                            string command = Marshal.PtrToStringUni(cds.lpData) ?? "";
 
                             if (command.StartsWith("__SHOW_EDIT__|")) {
                                 string[] parts = command.Split('|');
-                                if (parts.Length == 2 && int.TryParse(parts[1], out int newGroupId)) {
+                                if (parts.Length == 2 && (parts[1] == "new" || AppGroupConfigSchema.ValidId(parts[1]))) {
                                     DispatcherQueue.TryEnqueue(async () => {
-                                        GroupId = newGroupId;
                                         NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_RESTORE);
                                         NativeMethods.SetForegroundWindow(_hwnd);
                                         this.AppWindow.IsShownInSwitchers = true;
-                                        await LoadGroupDataAsync(-1);
-                                        await Task.Delay(50);
-                                        await LoadGroupDataAsync(newGroupId);
+                                        await LoadGroupDataAsync(parts[1] == "new" ? null : parts[1]);
                                     });
                                 }
                                 return (IntPtr)1;
@@ -142,8 +140,8 @@
                 return NativeMethods.DefSubclassProc(hWnd, msg, wParam, lParam);
             }
 
-            private async void EditGroupWindow_SizeChanged(object sender, WindowSizeChangedEventArgs args) {
-                await HideAllDialogsAsync();
+            private void EditGroupWindow_SizeChanged(object sender, WindowSizeChangedEventArgs args) {
+                HideAllDialogs();
             }
 
             private int GetRefreshIntervalMs(IntPtr hWnd) {
@@ -258,7 +256,7 @@
                 sb.Begin();
             }
 
-            private async void EditGroupWindow_Activated(object sender, WindowActivatedEventArgs e) {
+            private void EditGroupWindow_Activated(object sender, WindowActivatedEventArgs e) {
                 if (e.WindowActivationState == WindowActivationState.Deactivated) {
                     _ = Task.Run(() => { GC.Collect(0, GCCollectionMode.Optimized); });
                 }
@@ -269,40 +267,13 @@
                         _wasHidden = false;
                     }
 
-                    int previousGroupId = GroupId;
-                    int newGroupId = -1;
                     ExpanderLabel.IsExpanded = false;
-
-                    try {
-                    //string appDataPath = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    //string appFolderPath = Path.Combine(appDataPath, "AppGroup");
-                    //string filePath = Path.Combine(appFolderPath, "lastEdit");
-                    string filePath = Path.Combine(AppPaths.BaseDataPath, "lastEdit");
-                    if (File.Exists(filePath)) {
-                            string fileGroupIdText = File.ReadAllText(filePath).Trim();
-                            if (!string.IsNullOrEmpty(fileGroupIdText) && int.TryParse(fileGroupIdText, out int fileGroupId))
-                                newGroupId = fileGroupId;
-                        }
-                    }
-                    catch (Exception ex) {
-                        Debug.WriteLine($"Error reading group name from file: {ex.Message}");
-                    }
-
-                    GroupId = newGroupId;
-                    if (GroupId != previousGroupId) {
-                        await LoadGroupDataAsync(-1);
-                        await LoadGroupDataAsync(GroupId);
-                        Debug.WriteLine($"GroupId changed from {previousGroupId} to {GroupId}, data reloaded");
-                    }
-                    else {
-                        Debug.WriteLine($"GroupId unchanged ({GroupId}), skipping data reload");
-                    }
                 }
             }
 
             private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args) {
                 args.Cancel = true;
-                await HideAllDialogsAsync();
+                HideAllDialogs();
 
                 // Fix: do NOT set GroupId = -1 here — it can race with ongoing LoadGroupDataAsync
                 NativeMethods.GetCursorPos(out NativeMethods.POINT cursorPos);
@@ -317,7 +288,7 @@
                 this.AppWindow.IsShownInSwitchers = false;
             }
 
-            private async Task HideAllDialogsAsync() {
+            private void HideAllDialogs() {
                 var dialogs = FindVisualChildren<ContentDialog>(this.Content);
                 foreach (var dialog in dialogs) {
                     if (dialog.Visibility == Visibility.Visible)
@@ -325,7 +296,7 @@
                 }
             }
 
-            private static IEnumerable<T> FindVisualChildren<T>(DependencyObject depObj) where T : DependencyObject {
+            private static IEnumerable<T> FindVisualChildren<T>(DependencyObject? depObj) where T : DependencyObject {
                 if (depObj != null) {
                     for (int i = 0; i < VisualTreeHelper.GetChildrenCount(depObj); i++) {
                         DependencyObject child = VisualTreeHelper.GetChild(depObj, i);
@@ -340,21 +311,7 @@
             private void MainWindow_Closed(object sender, WindowEventArgs args) {
                 fileWatcher?.Dispose();
 
-                // Fix: groupIdFilePath is only non-empty when explicitly set; guard before delete
-                if (!string.IsNullOrEmpty(groupIdFilePath) && File.Exists(groupIdFilePath))
-                    File.Delete(groupIdFilePath);
-
-                // Fix: tempIcon field (not local variable) is now cleaned up correctly
-                if (!string.IsNullOrEmpty(tempIcon)) {
-                    try {
-                        string tempFolder = Path.GetDirectoryName(tempIcon);
-                        if (!string.IsNullOrEmpty(tempFolder) && Directory.Exists(tempFolder))
-                            Directory.Delete(tempFolder, true);
-                    }
-                    catch (Exception ex) {
-                        Debug.WriteLine($"Failed to clean up temp icon: {ex.Message}");
-                    }
-                }
+                ClearPreview();
             }
 
             private void ExeListView_DragOver(object sender, DragEventArgs e) {
@@ -363,7 +320,7 @@
                     : DataPackageOperation.None;
             }
 
-            private async void ExeListView_DragEnter(object sender, DragEventArgs e) {
+            private void ExeListView_DragEnter(object sender, DragEventArgs e) {
                 try {
                     e.AcceptedOperation = e.DataView.Contains(StandardDataFormats.StorageItems)
                         ? DataPackageOperation.Copy | DataPackageOperation.Link
@@ -384,20 +341,9 @@
                                  file.FileType.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
                                  file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase))) {
 
-                                // Resolve DragTemp .lnk back to the real Groups path
                                 string resolvedPath = file.Path;
-                                if (file.FileType.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) {
-                                string dragTempDir = Path.Combine(AppPaths.BaseDataPath, "DragTemp");
-                                if (resolvedPath.StartsWith(dragTempDir, StringComparison.OrdinalIgnoreCase)) {
-                                    string groupsDir = Path.Combine(AppPaths.BaseDataPath, "Groups");
-                                    string fileName = Path.GetFileNameWithoutExtension(file.Path);
-                                        string realPath = Path.Combine(groupsDir, fileName, $"{fileName}.lnk");
-                                        if (File.Exists(realPath))
-                                            resolvedPath = realPath;
-                                    }
-                                }
-
-                                string icon;
+                                var (type, child) = JsonConfigHelper.ClassifyTarget(resolvedPath);
+                                string? icon;
                                 if (file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase))
                                     icon = await IconHelper.GetUrlFileIconAsync(resolvedPath);
                                 else
@@ -410,7 +356,8 @@
                                     FileName = Path.GetFileName(resolvedPath),
                                     Icon = icon,
                                     FilePath = resolvedPath,
-                                    IconPath = icon
+                                    Type = type,
+                                    SubgroupId = child
                                 });
                             }
                       
@@ -423,6 +370,44 @@
                 }
             }
             private void BrowseFilesClick(object sender, RoutedEventArgs e) => BrowseFiles();
+
+            private void SubgroupList_SelectionChanged(object sender, SelectionChangedEventArgs e) {
+                SubgroupDialog.IsPrimaryButtonEnabled = SubgroupList.SelectedItem is SubgroupChoice;
+            }
+
+            private async void AddSubgroup_Click(object sender, RoutedEventArgs e) {
+                if (string.IsNullOrEmpty(_stableGroupId) || !_editLock.Wait(0)) return;
+                try {
+                    var choices = SubgroupChoice.ForParent(JsonConfigHelper.ReadCurrentRoot(), _stableGroupId);
+                    if (choices.Count == 0) {
+                        await ShowDialog("No available subgroups",
+                            "Save another group first. This group and any groups that contain it cannot be added here.");
+                        return;
+                    }
+
+                    SubgroupDialog.XamlRoot ??= Content.XamlRoot;
+                    SubgroupList.ItemsSource = choices;
+                    SubgroupList.SelectedIndex = -1;
+                    if (await SubgroupDialog.ShowAsync() != ContentDialogResult.Primary ||
+                        SubgroupList.SelectedItem is not SubgroupChoice child) return;
+
+                    ExeFiles.Add(new ExeFileModel {
+                        Type = "subgroup",
+                        SubgroupId = child.Id,
+                        FileName = child.Name,
+                        FilePath = JsonConfigHelper.GetGroupShortcutPath(child.Id),
+                        Icon = child.Icon
+                    });
+                    RefreshListViewState();
+                }
+                catch (Exception ex) {
+                    await ShowDialog("Cannot add subgroup", ex.Message);
+                }
+                finally {
+                    SubgroupList.ItemsSource = null;
+                    _editLock.Release();
+                }
+            }
 
       
             // Fix: extracted shared list-view refresh logic to avoid duplication and bugs
@@ -503,175 +488,175 @@
                 LabelPositionComboBox.SelectedItem = DEFAULT_LABEL_POSITION;
             }
 
-            private async Task LoadGroupDataAsync(int groupId) {
-                // Fix: prevent concurrent loads from stacking up
-                if (_isLoadingData) return;
+            private async Task LoadGroupDataAsync(string? groupId) {
+                await _editLock.WaitAsync();
                 _isLoadingData = true;
-
                 try {
-                    await Task.Run(async () => {
-                        string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-                        if (!File.Exists(jsonFilePath)) {
-                            ResetUIToDefaults();
-                            return;
+                    ResetUIToDefaults();
+                    if (groupId is null) return;
+                    _stableGroupId = "";
+                    var root = JsonConfigHelper.ReadCurrentRoot();
+                    var groupNode = GroupStore.RequireGroup(root, groupId);
+                    var groups = AppGroupConfigSchema.EnumerateGroups(root).ToDictionary(
+                        pair => GroupStore.Id(pair.Value), pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+                    _snapshot = groupNode;
+                    string gName = groupNode["groupName"]?.GetValue<string>() ?? string.Empty;
+                    string stableGroupId = groupNode["id"]?.GetValue<string>() ?? string.Empty;
+                    int groupCol = groupNode["groupCol"]?.GetValue<int>() ?? 0;
+                    bool showOnTray = groupNode["showOnTray"]?.GetValue<bool>() ?? false;
+
+                    string groupIcon = IconHelper.FindOrigIcon(groupNode["groupIcon"]?.GetValue<string>() ?? "");
+                    bool groupHeader = groupNode["groupHeader"]?.GetValue<bool>() ?? false;
+                    bool showLabels = groupNode["showLabels"]?.GetValue<bool>() ?? false;
+                    int labelSize = groupNode["labelSize"]?.GetValue<int>() ?? DEFAULT_LABEL_SIZE;
+                    string labelPosition = groupNode["labelPosition"]?.GetValue<string>() ?? DEFAULT_LABEL_POSITION;
+                    JsonArray items = groupNode["items"]?.AsArray() ?? new JsonArray();
+                    string headerPosition = groupNode["headerPosition"]?.GetValue<string>() ?? "Top";
+                    string layout = groupNode["layout"]?.GetValue<string>() ?? "Default";
+                    string sortMode = groupNode["sortMode"]?.GetValue<string>() ?? DEFAULT_SORT_MODE;
+                    // Fix: guard File.Copy — only copy if the icon file actually exists
+                    string? resolvedTempIcon = null;
+                    if (File.Exists(groupIcon)) {
+                        string extension = Path.GetExtension(groupIcon).ToLowerInvariant();
+                        if (extension is ".png" or ".ico" or ".jpg" or ".jpeg") {
+                            resolvedTempIcon = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + extension);
+                            File.Copy(groupIcon, resolvedTempIcon);
                         }
+                    }
 
-                        string jsonContent = await File.ReadAllTextAsync(jsonFilePath);
-                        JsonNode jsonObject = JsonNode.Parse(jsonContent) ?? new JsonObject();
+                        // Fix: assign to the field, not a new local — so MainWindow_Closed can clean it up
+                        tempIcon = resolvedTempIcon;
+                        groupName = gName;
+                        _stableGroupId = stableGroupId;
 
-                        if (jsonObject.AsObject().TryGetPropertyValue(groupId.ToString(), out JsonNode groupNode)) {
-                            string gName = groupNode["groupName"]?.GetValue<string>();
-                            int groupCol = groupNode["groupCol"]?.GetValue<int>() ?? 0;
-                            bool showOnTray = groupNode["showOnTray"]?.GetValue<bool>() ?? false;
+                        ShowOnTray.IsOn = showOnTray;
+                        GroupHeader.IsOn = groupHeader;
+                        if (!string.IsNullOrEmpty(gName))
+                            GroupNameTextBox.Text = gName;
 
-                            string groupIcon = IconHelper.FindOrigIcon(groupNode["groupIcon"]?.GetValue<string>());
-                            bool groupHeader = groupNode["groupHeader"]?.GetValue<bool>() ?? false;
-                            bool showLabels = groupNode["showLabels"]?.GetValue<bool>() ?? false;
-                            int labelSize = groupNode["labelSize"]?.GetValue<int>() ?? DEFAULT_LABEL_SIZE;
-                            string labelPosition = groupNode["labelPosition"]?.GetValue<string>() ?? DEFAULT_LABEL_POSITION;
-                            JsonObject paths = groupNode["path"]?.AsObject();
-                            string headerPosition = groupNode["headerPosition"]?.GetValue<string>() ?? "Top";
-                            string layout = groupNode["layout"]?.GetValue<string>() ?? "Default";
-                            string sortMode = groupNode["sortMode"]?.GetValue<string>() ?? DEFAULT_SORT_MODE;
-                            // Fix: guard File.Copy — only copy if the icon file actually exists
-                            string resolvedTempIcon = null;
-                            if (!string.IsNullOrEmpty(groupIcon) && File.Exists(groupIcon)) {
-                                string tempSubfolderPath = Path.Combine(Path.GetTempPath(), "AppGroup");
-                                Directory.CreateDirectory(tempSubfolderPath);
-                                string uniqueFolderName = new DirectoryInfo(Path.GetDirectoryName(groupIcon)).Name;
-                                string uniqueFolderPath = Path.Combine(tempSubfolderPath, uniqueFolderName);
-                                Directory.CreateDirectory(uniqueFolderPath);
-                                resolvedTempIcon = Path.Combine(uniqueFolderPath, Path.GetFileName(groupIcon));
-                                File.Copy(groupIcon, resolvedTempIcon, overwrite: true);
-                            }
+                        InitializeLabelSizeComboBox();
+                        InitializeLabelPositionComboBox();
+                        ShowLabels.IsOn = showLabels;
+                        LabelSizeComboBox.SelectedItem = labelSize.ToString();
+                        LabelPositionComboBox.SelectedItem = labelPosition;
 
-                            DispatcherQueue.TryEnqueue(() => {
-                                // Fix: assign to the field, not a new local — so MainWindow_Closed can clean it up
-                                tempIcon = resolvedTempIcon;
-                                groupName = gName;
+                        LabelSizePanel.Opacity = showLabels ? 1.0 : 0.5;
+                        LabelSizeComboBox.IsEnabled = showLabels;
+                        LabelPositionPanel.Opacity = showLabels ? 1.0 : 0.5;
+                        LabelPositionComboBox.IsEnabled = showLabels;
 
-                                ShowOnTray.IsOn = showOnTray;
-                                GroupHeader.IsOn = groupHeader;
-                                if (!string.IsNullOrEmpty(gName))
-                                    GroupNameTextBox.Text = gName;
+                        HeaderPositionComboBox.SelectedItem = HeaderPositionComboBox.Items
+                            .OfType<ComboBoxItem>()
+                            .FirstOrDefault(i => i.Content.ToString() == headerPosition);
 
-                                InitializeLabelSizeComboBox();
-                                InitializeLabelPositionComboBox();
-                                ShowLabels.IsOn = showLabels;
-                                LabelSizeComboBox.SelectedItem = labelSize.ToString();
-                                LabelPositionComboBox.SelectedItem = labelPosition;
+                        LayoutComboBox.SelectedItem = LayoutComboBox.Items
+                            .OfType<ComboBoxItem>()
+                            .FirstOrDefault(i => i.Content.ToString() == layout);
 
-                                LabelSizePanel.Opacity = showLabels ? 1.0 : 0.5;
-                                LabelSizeComboBox.IsEnabled = showLabels;
-                                LabelPositionPanel.Opacity = showLabels ? 1.0 : 0.5;
-                                LabelPositionComboBox.IsEnabled = showLabels;
-
-                                HeaderPositionComboBox.SelectedItem = HeaderPositionComboBox.Items
-                                    .OfType<ComboBoxItem>()
-                                    .FirstOrDefault(i => i.Content.ToString() == headerPosition);
-
-                                LayoutComboBox.SelectedItem = LayoutComboBox.Items
-                                    .OfType<ComboBoxItem>()
-                                    .FirstOrDefault(i => i.Content.ToString() == layout);
-
-                                SortModeComboBox.SelectedItem = SortModeComboBox.Items
+                        SortModeComboBox.SelectedItem = SortModeComboBox.Items
     .OfType<ComboBoxItem>()
     .FirstOrDefault(i => i.Content.ToString() == sortMode);
-                                // Fix: clear ExeFiles before adding on reload to avoid accumulation
-                                ExeFiles.Clear();
+                        // Fix: clear ExeFiles before adding on reload to avoid accumulation
+                        ExeFiles.Clear();
+
+                    GroupColComboBox.Items.Clear();
+                    for (int i = 1; i <= Math.Max(1, items.Count); i++)
+                        GroupColComboBox.Items.Add(i.ToString());
+                    GroupColComboBox.SelectedItem = Math.Clamp(groupCol, 1, Math.Max(1, items.Count)).ToString();
+                    ApplicationCount.Text = $"{items.Count} Items";
+
+                    if (!string.IsNullOrEmpty(resolvedTempIcon)) {
+                            selectedIconPath = resolvedTempIcon;
+                            IconPreviewImage.Source = new BitmapImage(new Uri(resolvedTempIcon));
+                            IconPreviewBorder.Visibility = Visibility.Visible;
+                            ApplicationCount.Text = items.Count > 1 ? items.Count + " Items"
+                                : items.Count == 1 ? "1 Item" : "";
+                    }
+
+                    foreach (JsonNode? itemNode in items) {
+                        if (itemNode is not JsonObject item) continue;
+                        string filePath = item["target"]?.GetValue<string>() ?? string.Empty;
+                        string itemId = item["id"]?.GetValue<string>() ?? string.Empty;
+                        string displayName = item["displayName"]?.GetValue<string>()
+                            ?? item["tooltip"]?.GetValue<string>()
+                            ?? Path.GetFileName(filePath);
+                        string arguments = item["arguments"]?.GetValue<string>()
+                            ?? item["args"]?.GetValue<string>()
+                            ?? string.Empty;
+                        string? icon = item["icon"]?.GetValue<string>();
+                        string? subgroupId = item["subgroupId"]?.GetValue<string>();
+                        string fileName = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(filePath) : displayName;
+                        if (subgroupId != null) {
+                            groups.TryGetValue(subgroupId, out var child);
+                            if (string.IsNullOrWhiteSpace(displayName))
+                                fileName = child?["groupName"]?.GetValue<string>() ?? "Missing subgroup";
+                            if (string.IsNullOrWhiteSpace(icon))
+                                icon = child?["groupIcon"]?.GetValue<string>();
+                        }
+                        bool targetExists = !string.IsNullOrWhiteSpace(filePath) &&
+                            (File.Exists(filePath) || Directory.Exists(filePath));
+                        if (!File.Exists(icon) && targetExists) {
+                            try {
+                                icon = filePath.EndsWith(".url", StringComparison.OrdinalIgnoreCase)
+                                    ? await IconHelper.GetUrlFileIconAsync(filePath)
+                                    : await IconCache.GetIconPathAsync(filePath);
+                            }
+                            catch (Exception ex) { Debug.WriteLine(ex.Message); }
+                        }
+                            ExeFiles.Add(new ExeFileModel {
+                                ItemId = itemId,
+                                FileName = fileName,
+                                Icon = icon,
+                                FilePath = filePath,
+                                Tooltip = displayName,
+                                Args = arguments,
+                                IconPath = item["icon"]?.GetValue<string>(),
+                                WorkingDirectory = item["workingDirectory"]?.GetValue<string>() ?? string.Empty,
+                                RunAsAdministrator = item["runAsAdministrator"]?.GetValue<bool>() ?? false,
+                                Type = item["type"]?.GetValue<string>() ?? "launch",
+                                SubgroupId = subgroupId,
+                                AppIdentity = item["appIdentity"]?.GetValue<string>()
                             });
+                    }
 
-                            if (groupCol > 0 && paths != null) {
-                                DispatcherQueue.TryEnqueue(() => {
-                                    GroupColComboBox.Items.Clear();
-                                    for (int i = 1; i <= paths.Count; i++)
-                                        GroupColComboBox.Items.Add(i.ToString());
-                                    GroupColComboBox.SelectedItem = groupCol.ToString();
-                                });
-                            }
-
-                            if (!string.IsNullOrEmpty(resolvedTempIcon)) {
-                                DispatcherQueue.TryEnqueue(() => {
-                                    selectedIconPath = resolvedTempIcon;
-                                    IconPreviewImage.Source = new BitmapImage(new Uri(resolvedTempIcon));
-                                    IconPreviewBorder.Visibility = Visibility.Visible;
-                                    ApplicationCount.Text = paths != null
-                                        ? paths.Count > 1 ? paths.Count + " Items"
-                                            : paths.Count == 1 ? "1 Item" : ""
-                                        : "";
-                                });
-                            }
-
-                            if (paths != null) {
-                                foreach (var path in paths) {
-                                    string filePath = path.Key;
-
-                                    if (string.IsNullOrEmpty(filePath) || (!File.Exists(filePath) && !Directory.Exists(filePath))) continue;
-                                    string icon = null;
-                                    if (path.Value.AsObject().TryGetPropertyValue("icon", out JsonNode? iconNode)
-                                        && iconNode != null
-                                        && !string.IsNullOrEmpty(iconNode.GetValue<string>()))
-                                        icon = iconNode.GetValue<string>();
-
-                                    // Mirror PopupWindow.LoadIconAsync: fall back to extracting icon from the file itself
-                                    if (string.IsNullOrWhiteSpace(icon) || !File.Exists(icon)) {
-                                      if (filePath.EndsWith(".url", StringComparison.OrdinalIgnoreCase))
-                                            icon = await IconHelper.GetUrlFileIconAsync(filePath);
-                                        else
-                                            icon = await IconCache.GetIconPathAsync(filePath);
-                                    }
-
-                                    await Task.Delay(10);
-
-
-
-
-                                    DispatcherQueue.TryEnqueue(() => {
-                                        ExeFiles.Add(new ExeFileModel {
-                                            FileName = Path.GetFileName(filePath),
-                                            Icon = icon,
-                                            FilePath = filePath,
-                                            Tooltip = path.Value["tooltip"]?.GetValue<string>(),
-                                            Args = path.Value["args"]?.GetValue<string>(),
-                                            IconPath = icon
-                                        });
-                                    });
-                                }
-
-                                DispatcherQueue.TryEnqueue(() => {
-                                    IconGridComboBox.Items.Clear();
-                                    IconGridComboBox.Items.Add("2");
-                                    if (ExeFiles.Count >= 9)
-                                        IconGridComboBox.Items.Add("3");
-                                    IconGridComboBox.SelectedItem = "2";
-
-                                    if (!string.IsNullOrEmpty(groupIcon) && groupIcon.Contains("grid")) {
-                                        IconGridComboBox.SelectedItem = groupIcon.Contains("grid3") ? "3" : "2";
-                                        regularIcon = false;
-                                        IconGridComboBox.Visibility = Visibility.Visible;
-                                    }
-                                    ApplyExeListDisplay();
-                                });
-                            }
+                        IconGridComboBox.Items.Clear();
+                        IconGridComboBox.Items.Add("2");
+                        if (ExeFiles.Count >= 9) IconGridComboBox.Items.Add("3");
+                        IconGridComboBox.SelectedItem = "2";
+                        if (!string.IsNullOrEmpty(groupIcon) && groupIcon.Contains("grid")) {
+                            IconGridComboBox.SelectedItem = groupIcon.Contains("grid3") ? "3" : "2";
+                            regularIcon = false;
+                            IconGridComboBox.Visibility = Visibility.Visible;
                         }
-                        else {
-                            ResetUIToDefaults();
-                        }
-                    });
+                        ApplyExeListDisplay();
+                }
+                catch (Exception ex) {
+                    _stableGroupId = "";
+                    await ShowDialog("Cannot edit group", ex.Message);
                 }
                 finally {
                     _isLoadingData = false;
-
-                    DispatcherQueue.TryEnqueue(() => {
-                        if (CustomDialog != null && CustomDialog.XamlRoot == null)
-                            CustomDialog.XamlRoot = this.Content.XamlRoot;
-                    });
+                    _editLock.Release();
+                    if (CustomDialog.XamlRoot == null) CustomDialog.XamlRoot = Content.XamlRoot;
                 }
             }
 
+            private void ClearPreview() {
+                if (tempIcon is null) return;
+                try { File.Delete(tempIcon); }
+                catch (IOException ex) { Debug.WriteLine(ex.Message); }
+                tempIcon = null;
+            }
+
             private void ResetUIToDefaults() {
-                DispatcherQueue.TryEnqueue(() => {
+                    ClearPreview();
+                    _snapshot = null;
+                    CurrentItem = null;
+                    regularIcon = true;
+                    LayoutComboBox.SelectedIndex = 0;
+                    HeaderPositionComboBox.SelectedIndex = 0;
                     groupName = "";
+                    _stableGroupId = AppGroupConfigSchema.NewStableId();
                     GroupHeader.IsOn = false;
                     GroupNameTextBox.Text = string.Empty;
                     GroupColComboBox.Items.Clear();
@@ -695,10 +680,11 @@
                     LabelSizeComboBox.IsEnabled = false;
                     LabelPositionPanel.Opacity = 0.5;
                     LabelPositionComboBox.IsEnabled = false;
-                });
             }
 
             private async void CreateGridIcon() {
+                if (_isLoadingData) return;
+                string owner = _stableGroupId;
                 var selectedItem = IconGridComboBox.SelectedItem;
                 if (selectedItem != null && int.TryParse(selectedItem.ToString(), out int selectedSize)) {
                 var selectedItems = GetDisplayOrderedExeFiles().Take(selectedSize * selectedSize).ToList();   // was: ExeFiles.Take(...)
@@ -706,8 +692,9 @@
                 //var selectedItems = ExeFiles.Take(selectedSize * selectedSize).ToList();
                 try {
                         IconHelper iconHelper = new IconHelper();
-                        selectedIconPath = await iconHelper.CreateGridIconAsync(
+                        string? generated = await iconHelper.CreateGridIconAsync(
                             selectedItems, selectedSize, IconPreviewImage, IconPreviewBorder);
+                        if (owner == _stableGroupId && generated != null) selectedIconPath = generated;
                     }
                     catch (Exception ex) {
                         ShowErrorDialog("Error creating grid icon", ex.Message);
@@ -764,7 +751,7 @@
                     if (file != null) {
                         selectedIconPath = file.Path;
                         BitmapImage bitmapImage = new BitmapImage();
-                        string iconPath;
+                        string? iconPath;
 
                         if (file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase)) {
                             iconPath = await IconHelper.GetUrlFileIconAsync(file.Path);
@@ -811,7 +798,7 @@
 
                 foreach (var file in files) {
                     // After
-                    string icon;
+                    string? icon;
                     if (file.FileType.Equals(".url", StringComparison.OrdinalIgnoreCase))
                         icon = await IconHelper.GetUrlFileIconAsync(file.Path);
                     else if (file.FileType.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) {
@@ -826,11 +813,13 @@
                     if (string.IsNullOrWhiteSpace(icon) || !File.Exists(icon))
                         icon = await IconCache.GetIconPathAsync(file.Path);
 
+                    var (type, child) = JsonConfigHelper.ClassifyTarget(file.Path);
                     ExeFiles.Add(new ExeFileModel {
+                        Type = type,
+                        SubgroupId = child,
                         FileName = file.Name,
                         Icon = icon,
                         FilePath = file.Path,
-                        IconPath = icon,
                         Tooltip = "",
                         Args = ""
                     });
@@ -855,6 +844,7 @@
                 if (sender is Button button && button.Tag is ExeFileModel item) {
                     CurrentItem = item;
                     EditTitle.Text = item.FileName;
+                    TargetTextBox.Text = item.FilePath;
                     TooltipTextBox.Text = item.Tooltip;
                     ArgsTextBox.Text = item.Args;
 
@@ -862,20 +852,16 @@
                 //string appDataPath = Path.Combine(localAppDataPath, "AppGroup");
                 //string groupsFolder = Path.Combine(appDataPath, "Groups");
                 //Directory.CreateDirectory(groupsFolder);
-                string groupsFolder = Path.Combine(AppPaths.BaseDataPath, "Groups");
-                Directory.CreateDirectory(groupsFolder);
-                string gName = GroupNameTextBox.Text?.Trim();
-                    string groupFolder = Path.Combine(groupsFolder, gName);
-                    currentGroupPath = Path.Combine(groupFolder, gName);
-
-                    originalItemIconPath = await IconCache.GetIconPathAsync(item.FilePath);
-
-                    if (!string.IsNullOrEmpty(item.IconPath) && item.IconPath != originalItemIconPath) {
+                if (string.IsNullOrWhiteSpace(_stableGroupId)) return;
+                currentGroupPath = GroupAssets.AssetFolder(AppPaths.BaseDataPath, _stableGroupId);
+                originalItemIconPath = File.Exists(item.FilePath) ? await IconCache.GetIconPathAsync(item.FilePath) : null;
+                ItemIconPreview.Source = null;
+                if (File.Exists(item.IconPath) && item.IconPath != originalItemIconPath) {
                         selectedItemIconPath = item.IconPath;
                         ItemIconPreview.Source = new BitmapImage(new Uri(item.IconPath));
                     }
                     else {
-                        selectedItemIconPath = originalItemIconPath;
+                        selectedItemIconPath = item.IconPath ?? originalItemIconPath;
                         if (!string.IsNullOrEmpty(originalItemIconPath))
                             ItemIconPreview.Source = new BitmapImage(new Uri(originalItemIconPath));
                     }
@@ -886,6 +872,11 @@
 
             private void EditItemSave_Click(object sender, RoutedEventArgs e) {
                 if (CurrentItem != null) {
+                    if (CurrentItem.FilePath != TargetTextBox.Text) {
+                        CurrentItem.FilePath = TargetTextBox.Text;
+                        CurrentItem.FileName = Path.GetFileName(CurrentItem.FilePath);
+                        (CurrentItem.Type, CurrentItem.SubgroupId) = JsonConfigHelper.ClassifyTarget(CurrentItem.FilePath);
+                    }
                     CurrentItem.Tooltip = TooltipTextBox.Text;
                     CurrentItem.Args = ArgsTextBox.Text;
 
@@ -920,7 +911,7 @@
                         ItemIconPreview.Source = new BitmapImage(new Uri(originalItemIconPath));
                     }
                     else if (CurrentItem != null) {
-                        string originalIcon = await IconCache.GetIconPathAsync(CurrentItem.FilePath);
+                        string? originalIcon = await IconCache.GetIconPathAsync(CurrentItem.FilePath);
                         if (!string.IsNullOrEmpty(originalIcon)) {
                             selectedItemIconPath = originalIcon;
                             originalItemIconPath = originalIcon;
@@ -980,182 +971,107 @@
 
             private async void CreateShortcut_Click(object sender, RoutedEventArgs e) {
                 var button = sender as Button;
-                if (button != null && !button.IsEnabled) return;
+                if ((button != null && !button.IsEnabled) || string.IsNullOrEmpty(_stableGroupId) ||
+                    !_editLock.Wait(0)) return;
                 if (button != null) button.IsEnabled = false;
 
                 try {
-                    string newGroupName = GroupNameTextBox.Text?.Trim();
-                    if (string.IsNullOrEmpty(newGroupName)) {
+                    string newGroupName = GroupNameTextBox.Text?.Trim() ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(newGroupName)) {
                         await ShowDialog("Error", "Please enter a group name.");
                         return;
                     }
-                    if (string.IsNullOrEmpty(selectedIconPath)) {
+                    if (_snapshot is null && string.IsNullOrWhiteSpace(selectedIconPath)) {
                         await ShowDialog("Error", "Please select an icon.");
                         return;
                     }
-              
 
-                if (GroupNameExists(newGroupName, GroupId)) {
-                    await ShowDialog("Error", "A group with this name already exists.");
-                    return;
-                }
-                string headerPosition = (HeaderPositionComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Top";
+                    string headerPosition = (HeaderPositionComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Top";
                     string layout = (LayoutComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Default";
-                string sortMode = (SortModeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? DEFAULT_SORT_MODE;
-                string groupsFolder = Path.Combine(AppPaths.BaseDataPath, "Groups");
-                Directory.CreateDirectory(groupsFolder);
+                    string sortMode = (SortModeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? DEFAULT_SORT_MODE;
+                    string icoFilePath = _snapshot?["groupIcon"]?.GetValue<string>() ?? "";
+                    if (!string.IsNullOrEmpty(selectedIconPath) && selectedIconPath != tempIcon) {
+                        string assetFolder = Path.Combine(GroupAssets.AssetFolder(AppPaths.BaseDataPath, _stableGroupId), Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(assetFolder);
+                        File.SetAttributes(assetFolder, File.GetAttributes(assetFolder) | System.IO.FileAttributes.Hidden);
 
-                string oldGroupName = GetOldGroupName();
-                    string oldGroupFolder = Path.Combine(groupsFolder, oldGroupName);
-
-                    if (!string.IsNullOrEmpty(oldGroupName) && Directory.Exists(oldGroupFolder) && oldGroupName != newGroupName) {
-                        Directory.Delete(oldGroupFolder, true);
-                        await ShowDialog("Important", "Renaming a group requires \"Force Taskbar Update\" or re-pinning to the taskbar.");
-                    }
-
-                    string groupFolder = Path.Combine(groupsFolder, newGroupName);
-                    Directory.CreateDirectory(groupFolder);
-                    string uniqueFolderPath = Path.Combine(groupFolder, newGroupName);
-                    Directory.CreateDirectory(uniqueFolderPath);
-                    File.SetAttributes(uniqueFolderPath, File.GetAttributes(uniqueFolderPath) | System.IO.FileAttributes.Hidden);
-
-                    string shortcutPath = Path.Combine(groupFolder, $"{newGroupName}.lnk");
-                    string targetPath = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName
-                        ?? Path.Combine(Path.GetDirectoryName(Environment.ProcessPath), "AppGroup.exe");
-
-                    string iconBaseName = $"{newGroupName}_{(regularIcon ? "regular" : (IconGridComboBox.SelectedItem?.ToString() == "3" ? "grid3" : "grid"))}";
-                    string icoFilePath = Path.Combine(uniqueFolderPath, $"{iconBaseName}.ico");
-
-                    string originalImageExtension = Path.GetExtension(selectedIconPath);
-
-                    if (originalImageExtension.Equals(".ico", StringComparison.OrdinalIgnoreCase)) {
-                        File.Copy(selectedIconPath, icoFilePath, true);
-                    }
-                    else if (originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
-                        string extractedPngPath = await IconCache.GetIconPathAsync(selectedIconPath);
-                        if (string.IsNullOrEmpty(extractedPngPath)) {
-                            await ShowDialog("Error", "Failed to extract icon from EXE file.");
-                            return;
+                        string iconBaseName = regularIcon ? "group_regular"
+                            : IconGridComboBox.SelectedItem?.ToString() == "3" ? "group_grid3" : "group_grid";
+                        icoFilePath = Path.Combine(assetFolder, iconBaseName + ".ico");
+                        string originalImageExtension = Path.GetExtension(selectedIconPath);
+                        if (originalImageExtension.Equals(".ico", StringComparison.OrdinalIgnoreCase)) {
+                            File.Copy(selectedIconPath, icoFilePath, true);
                         }
-                        string pngFilePath = Path.Combine(uniqueFolderPath, $"{iconBaseName}.png");
-                        File.Copy(extractedPngPath, pngFilePath, true);
-                        if (!await IconHelper.ConvertToIco(pngFilePath, icoFilePath)) {
-                            await ShowDialog("Error", "Failed to convert extracted PNG to ICO format.");
-                            return;
+                        else if (originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
+                            string? extractedPngPath = await IconCache.GetIconPathAsync(selectedIconPath);
+                            if (string.IsNullOrEmpty(extractedPngPath)) {
+                                await ShowDialog("Error", "Failed to extract icon from EXE file.");
+                                return;
+                            }
+                            string pngFilePath = Path.Combine(assetFolder, iconBaseName + ".png");
+                            File.Copy(extractedPngPath, pngFilePath, true);
+                            if (!await IconHelper.ConvertToIco(pngFilePath, icoFilePath)) {
+                                await ShowDialog("Error", "Failed to convert extracted PNG to ICO format.");
+                                return;
+                            }
                         }
-                    }
-                    else {
-                        if (!await IconHelper.ConvertToIco(selectedIconPath, icoFilePath)) {
+                        else if (!await IconHelper.ConvertToIco(selectedIconPath, icoFilePath)) {
                             await ShowDialog("Error", "Failed to convert image to ICO format.");
                             return;
                         }
-                    }
 
-                    if (!originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
-                        copiedImagePath = Path.Combine(uniqueFolderPath, $"{iconBaseName}{originalImageExtension}");
-                        File.Copy(selectedIconPath, copiedImagePath, true);
-                    }
-
-                    IWshShell wshShell = new WshShell();
-                    IWshShortcut shortcut = (IWshShortcut)wshShell.CreateShortcut(shortcutPath);
-                    shortcut.TargetPath = targetPath;
-                    shortcut.Arguments = $"\"{newGroupName}\"";
-                    shortcut.Description = $"{newGroupName} - AppGroup Shortcut";
-                    shortcut.IconLocation = icoFilePath;
-                    shortcut.WorkingDirectory = Path.GetDirectoryName(targetPath);
-                    shortcut.Save();
-
-                    bool isPinned = await TaskbarManager.IsShortcutPinnedToTaskbar(oldGroupName ?? newGroupName);
-                    if (isPinned) {
-                        await TaskbarManager.UpdateTaskbarShortcutIcon(oldGroupName ?? newGroupName, newGroupName, icoFilePath);
-                        TaskbarManager.TryRefreshTaskbarWithoutRestartAsync();
-                    }
-
-                    bool groupHeader = GroupHeader.IsEnabled ? GroupHeader.IsOn : false;
-                    if (GroupColComboBox.SelectedItem != null
-                        && int.TryParse(GroupColComboBox.SelectedItem.ToString(), out int groupCol)
-                        && groupCol > 0) {
-
-                        Dictionary<string, (string tooltip, string args, string icon)> paths =
-                            ExeFiles.ToDictionary(f => f.FilePath, f => (f.Tooltip, f.Args, f.IconPath));
-
-                        bool showLabels = ShowLabels.IsOn;
-                        int labelSize = LabelSizeComboBox.SelectedItem != null
-                            ? int.Parse(LabelSizeComboBox.SelectedItem.ToString()) : DEFAULT_LABEL_SIZE;
-                        string labelPosition = LabelPositionComboBox.SelectedItem?.ToString() ?? DEFAULT_LABEL_POSITION;
-
-                    //JsonConfigHelper.AddGroupToJson(
-                    //    JsonConfigHelper.GetDefaultConfigPath(),
-                    //    GroupId, newGroupName, groupHeader, icoFilePath, groupCol,
-                    //    showLabels, labelSize, labelPosition, headerPosition, layout, ShowOnTray.IsOn, paths);
-
-                    JsonConfigHelper.AddGroupToJson(
-    JsonConfigHelper.GetDefaultConfigPath(),
-    GroupId, newGroupName, groupHeader, icoFilePath, groupCol,
-    showLabels, labelSize, labelPosition, headerPosition, layout, ShowOnTray.IsOn, sortMode, paths);
-                    GroupTrayManager.SyncFromJson();
-                        // Fix: clean up the field-level tempIcon, not a separate local
-                        if (!string.IsNullOrEmpty(tempIcon) && File.Exists(tempIcon)) {
-                            try { File.Delete(tempIcon); }
-                            catch (Exception ex) { await ShowDialog("Error", $"An error occurred: {ex.Message}"); }
-                            tempIcon = null;
+                        if (!originalImageExtension.Equals(".exe", StringComparison.OrdinalIgnoreCase)) {
+                            copiedImagePath = Path.Combine(assetFolder, iconBaseName + originalImageExtension);
+                            if (!string.Equals(Path.GetFullPath(selectedIconPath), Path.GetFullPath(copiedImagePath), StringComparison.OrdinalIgnoreCase))
+                                File.Copy(selectedIconPath, copiedImagePath, true);
                         }
-
-                        string[] oldFolders = Directory.GetDirectories(groupFolder);
-                        foreach (string oldFolder in oldFolders)
-                            if (oldFolder != uniqueFolderPath)
-                                Directory.Delete(oldFolder, true);
-
-                        IntPtr hWnd = NativeMethods.FindWindow(null, "App Group");
-                        if (hWnd != IntPtr.Zero)
-                            NativeMethods.SetForegroundWindow(hWnd);
-
-                        // Fix: set GroupId = -1 only after all async work is done and we're about to hide
-                        GroupId = -1;
-                        this.Hide();
-                        _wasHidden = true;
                     }
-                    else {
+
+                    bool groupHeader = GroupHeader.IsOn;
+                    if (GroupColComboBox.SelectedItem == null ||
+                        !int.TryParse(GroupColComboBox.SelectedItem.ToString(), out int groupCol) || groupCol <= 0) {
                         await ShowDialog("Error", "Please select a valid group column value.");
+                        return;
                     }
+
+                    List<PersistedGroupItem> persistedItems = ExeFiles.Select(item => new PersistedGroupItem(
+                        item.ItemId, item.FilePath, item.Tooltip, item.Args, item.IconPath ?? string.Empty,
+                        item.WorkingDirectory, item.RunAsAdministrator, item.Type, item.SubgroupId, item.AppIdentity)).ToList();
+
+                    bool showLabels = ShowLabels.IsOn;
+                    int labelSize = LabelSizeComboBox.SelectedItem != null
+                        ? Convert.ToInt32(LabelSizeComboBox.SelectedItem) : DEFAULT_LABEL_SIZE;
+                    string labelPosition = LabelPositionComboBox.SelectedItem?.ToString() ?? DEFAULT_LABEL_POSITION;
+                    var edited = new JsonObject {
+                        ["groupName"] = newGroupName, ["groupHeader"] = groupHeader, ["groupIcon"] = icoFilePath,
+                        ["groupCol"] = groupCol, ["showLabels"] = showLabels, ["labelSize"] = labelSize,
+                        ["labelPosition"] = labelPosition, ["headerPosition"] = headerPosition, ["layout"] = layout,
+                        ["showOnTray"] = ShowOnTray.IsOn, ["sortMode"] = sortMode
+                    };
+                    string? legacy = JsonConfigHelper.Store.Save(_stableGroupId, _snapshot, edited, persistedItems);
+                    _snapshot = GroupStore.RequireGroup(JsonConfigHelper.ReadCurrentRoot(), _stableGroupId);
+                    JsonConfigHelper.CreateOrUpdateGroupShortcut(_stableGroupId, newGroupName, icoFilePath);
+                    await TaskbarManager.UpdateTaskbarShortcutIcon(_stableGroupId, legacy, newGroupName, icoFilePath);
+                    GroupTrayManager.SyncFromJson();
+
+                    ClearPreview();
+                    IntPtr hWnd = NativeMethods.FindWindow(null, "App Group");
+                    if (hWnd != IntPtr.Zero) NativeMethods.SetForegroundWindow(hWnd);
+                    this.Hide();
+                    _wasHidden = true;
                 }
                 catch (Exception ex) {
                     await ShowDialog("Error", $"An error occurred: {ex.Message}");
                 }
                 finally {
+                    _editLock.Release();
                     if (button != null) button.IsEnabled = true;
                 }
             }
 
             private string GetOldGroupName() => groupName ?? "";
-        private bool GroupNameExists(string candidateName, int excludeGroupId) {
-            string jsonFilePath = JsonConfigHelper.GetDefaultConfigPath();
-            if (!File.Exists(jsonFilePath)) return false;
-
-            JsonNode jsonObject = JsonNode.Parse(File.ReadAllText(jsonFilePath)) ?? new JsonObject();
-            foreach (var kvp in jsonObject.AsObject()) {
-                if (!int.TryParse(kvp.Key, out int existingGroupId) || existingGroupId == excludeGroupId)
-                    continue;
-
-                string existingName = kvp.Value?["groupName"]?.GetValue<string>();
-                if (string.Equals(existingName, candidateName, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
-        private void SaveGroupIdToFile(string groupId) {
-                try {
-                string filePath = Path.Combine(AppPaths.BaseDataPath, "lastEdit");
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath) ?? "");
-                File.WriteAllText(filePath, groupId);
-            }
-                catch (Exception ex) {
-                    Debug.WriteLine($"Failed to save group ID: {ex.Message}");
-                }
-            }
-
-            private string selectedItemIconPath = null;
-            private string currentGroupPath = null;
+            private string? selectedItemIconPath = null;
+            private string? currentGroupPath;
 
             private async void BrowseItemIcon_Click(object sender, RoutedEventArgs e) {
                 var picker = new FileOpenPicker();
@@ -1196,6 +1112,8 @@
                         await bitmapImage.SetSourceAsync(stream);
                     }
 
+                    if (!string.IsNullOrEmpty(selectedItemIconPath))
+                        selectedItemIconPath = GroupAssets.Copy(AppPaths.BaseDataPath, _stableGroupId, selectedItemIconPath);
                     ItemIconPreview.Source = bitmapImage;
                 }
                 catch (Exception ex) {

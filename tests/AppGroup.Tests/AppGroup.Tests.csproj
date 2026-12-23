@@ -15,4 +15,20 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\AppGroup\StableIdentity.cs" Link="StableIdentity.cs" />
+    <Compile Include="..\..\AppGroup\GroupActivation.cs" Link="GroupActivation.cs" />
+    <Compile Include="..\..\AppGroup\GroupStore.cs" Link="GroupStore.cs" />
+    <Compile Include="..\..\AppGroup\SubgroupChoice.cs" Link="SubgroupChoice.cs" />
+    <Compile Include="..\..\AppGroup\GroupImport.cs" Link="GroupImport.cs" />
+    <Compile Include="..\..\AppGroup\GroupArchive.cs" Link="GroupArchive.cs" />
+    <Compile Include="..\..\AppGroup\PersistedGroupItem.cs" Link="PersistedGroupItem.cs" />
+    <Compile Include="..\..\AppGroup\ShellShortcut.cs" Link="ShellShortcut.cs" />
+    <Compile Include="..\..\AppGroup\JsonConfigHelper.cs" Link="JsonConfigHelper.cs" />
+    <Compile Include="..\..\AppGroup\AppPaths.cs" Link="AppPaths.cs" />
+    <None Update="Fixtures\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 </Project>

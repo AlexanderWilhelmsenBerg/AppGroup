@@ -1,333 +1,130 @@
 ﻿using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using Microsoft.Windows.AppLifecycle;
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.UI.StartScreen;
-namespace AppGroup {
-    public class Program {
 
+namespace AppGroup
+{
+    public class Program
+    {
         public static NativeMethods.POINT InitialClickPos;
-        [STAThread]
-        
+        public static string? InitialStableGroupId { get; private set; }
 
-        static void Main(string[] args) {
+        [STAThread]
+        static void Main(string[] args)
+        {
             NativeMethods.GetCursorPos(out InitialClickPos);
-            // Register the same message as your receiver
-            int msgId = NativeMethods.WM_UPDATE_GROUP;
             string[] cmdArgs = Environment.GetCommandLineArgs();
             bool isSilent = HasSilentFlag(cmdArgs);
 
-           
+            GroupActivation? activation = null;
+            try
+            {
+                var root = JsonConfigHelper.ReadCurrentRoot();
+                if (!isSilent && args.Length > 0) activation = GroupActivation.Parse(root, args);
+            }
+            catch (Exception ex)
+            {
+                ShowActivationError($"Could not open AppGroup. Check appgroups.json and its backup.\n\n{ex.Message}");
+                return;
+            }
 
-            // Check if running without arguments and another instance is already running
-            if (cmdArgs.Length <= 1 && !isSilent) {
-              
-              
+            if (cmdArgs.Length <= 1 && !isSilent)
+            {
                 IntPtr existingMainHWnd = NativeMethods.FindWindow(null, "App Group");
-                if (existingMainHWnd != IntPtr.Zero) {
+                if (existingMainHWnd != IntPtr.Zero)
+                {
                     NativeMethods.SendString(existingMainHWnd, "__SHOW_MAIN__");
                     return;
                 }
             }
 
-          
-
-            if (!isSilent && cmdArgs.Length > 1) {
-                IntPtr existingPopupHWnd = NativeMethods.FindWindow(null, "Popup Window");
-                IntPtr existingEditHWnd = NativeMethods.FindWindow(null, "Edit Group");
-                IntPtr existingMainHWnd = NativeMethods.FindWindow(null, "App Group");
-
-                // Handle existing windows in constructor for faster response
-                string command = cmdArgs[1];
-
-                if (command == "EditGroupWindow") {
-                    // AppGroup.exe EditGroupWindow --id
-                    int groupId = ExtractIdFromCommandLine(cmdArgs);
-                    SaveGroupIdToFile(groupId.ToString());
-
-
-                    if (existingEditHWnd != IntPtr.Zero) {
-
-                        EditGroupHelper editGroup = new EditGroupHelper("Edit Group", groupId);
-                        editGroup.Activate();
-                        //InitializeJumpListSync();   
-                        return;
-                    }
-                    else if (existingMainHWnd != IntPtr.Zero || existingPopupHWnd != IntPtr.Zero) {
-
-                        return;
-                    }
+            if (activation is not null)
+            {
+                string stableId = activation.Id;
+                InitialStableGroupId = stableId;
+                InitializeJumpListSync(stableId);
+                if (activation.Action == GroupAction.Edit)
+                {
+                    InitialEditId = stableId;
+                    if (EditGroupHelper.Activate(stableId)) return;
                 }
-                if (command == "LaunchAll") {
-                    string targetGroupName = ExtractGroupNameFromCommandLine(cmdArgs);
-                    Task.Run(async () => {
-                        await JsonConfigHelper.LaunchAll(targetGroupName);
-                    });
-
-                    InitializeJumpListSync();  // If you want to update jump list
-                    return;  // Exit immediately after launching apps
-                }
-
-                try {
-                    int groupId = JsonConfigHelper.FindKeyByGroupName(command);
-                    SaveGroupIdToFile(groupId.ToString());
-                }
-                catch (Exception ex) {
-                    System.Diagnostics.Debug.WriteLine($"Failed to find group ID for '{command}': {ex.Message}");
-                }
-
-                if (existingPopupHWnd != IntPtr.Zero) {
-                    NativeMethods.SendString(existingPopupHWnd, command);
-                    NativeMethods.ForceForegroundWindow(existingPopupHWnd);
-                    InitializeJumpListSync();
+                else if (activation.Action == GroupAction.LaunchAll)
+                {
+                    JsonConfigHelper.LaunchAll(stableId).GetAwaiter().GetResult();
                     return;
+                }
+                else
+                {
+                    IntPtr popup = NativeMethods.FindWindow(null, "Popup Window");
+                    if (popup != IntPtr.Zero)
+                    {
+                        NativeMethods.SendString(popup, stableId);
+                        NativeMethods.ForceForegroundWindow(popup);
+                        return;
+                    }
                 }
             }
 
             WinRT.ComWrappersSupport.InitializeComWrappers();
-
-
-            if (cmdArgs.Length <= 1 && !isSilent) {
-                // No arguments provided - check for existing main window instance
-                IntPtr existingMainHWnd = NativeMethods.FindWindow(null, "App Group");
-                if (existingMainHWnd != IntPtr.Zero) {
-                    // Bring existing instance to foreground and exit
-                    NativeMethods.SetForegroundWindow(existingMainHWnd);
-                    NativeMethods.ShowWindow(existingMainHWnd, NativeMethods.SW_RESTORE);
-
-                }
-            }
-
-
-
-            Application.Start((p) => {
-                var context = new DispatcherQueueSynchronizationContext(
-                    DispatcherQueue.GetForCurrentThread());
+            Application.Start(p =>
+            {
+                DispatcherQueueSynchronizationContext context = new(DispatcherQueue.GetForCurrentThread());
                 SynchronizationContext.SetSynchronizationContext(context);
                 _ = new App();
             });
-
-
         }
 
-        private static void InitializeJumpListSync() {
-            try {
-                Task.Run(async () => await InitializeJumpListAsync()).Wait();
+        internal static string? InitialEditId { get; private set; }
+
+        private static void InitializeJumpListSync(string stableGroupId)
+        {
+            try
+            {
+                Task.Run(() => InitializeJumpListAsync(stableGroupId)).Wait();
             }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Sync jump list initialization failed: {ex.Message}");
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Sync jump list initialization failed: {ex.Message}");
             }
         }
 
-
-
-        private static async Task InitializeJumpListAsync() {
-            try {
-                string[] cmdArgs = Environment.GetCommandLineArgs();
+        private static async Task InitializeJumpListAsync(string stableGroupId)
+        {
+            try
+            {
                 JumpList jumpList = await JumpList.LoadCurrentAsync();
-
-                System.Diagnostics.Debug.WriteLine($"Jump list initialization started with args: {string.Join(", ", cmdArgs)}");
-
-                // Only modify jump list when there ARE arguments
-                if (cmdArgs.Length > 1) {
-                    string command = cmdArgs[1];
-
-                    System.Diagnostics.Debug.WriteLine($"Processing command: '{command}'");
-
-                    jumpList.Items.Clear();
-
-                    if (command == "EditGroupWindow") {
-                        // For EditGroupWindow command
-                        System.Diagnostics.Debug.WriteLine("Creating jump list for EditGroupWindow");
-                        var jumpListItem = CreateJumpListItemTask();
-                        var launchAllItem = CreateLaunchAllJumpListItem();
-
-                        jumpList.Items.Add(jumpListItem);
-                        jumpList.Items.Add(launchAllItem);
-                    }
-                    else if (command == "LaunchAll") {
-                        // For LaunchAll command
-                        System.Diagnostics.Debug.WriteLine("Creating jump list for LaunchAll");
-                        
-                    }
-                    else {
-                        // This is a group name like "CH"
-                        System.Diagnostics.Debug.WriteLine($"Creating jump list for group name: '{command}'");
-
-                        // Verify the group exists before creating jump list items
-                        if (JsonConfigHelper.GroupExistsInJson(command)) {
-                            var jumpListItem = CreateJumpListItemTask();
-                            var launchAllItem = CreateLaunchAllJumpListItem();
-
-                            jumpList.Items.Add(jumpListItem);
-                            jumpList.Items.Add(launchAllItem);
-
-                            System.Diagnostics.Debug.WriteLine($"Jump list items created for group '{command}'");
-                        }
-                        else {
-                            System.Diagnostics.Debug.WriteLine($"Group '{command}' does not exist in JSON");
-                        }
-                    }
-
-                    await jumpList.SaveAsync();
-                    System.Diagnostics.Debug.WriteLine("Jump list saved successfully");
-                }
-                else {
-                    System.Diagnostics.Debug.WriteLine("No arguments provided, jump list not modified");
-                }
+                jumpList.Items.Clear();
+                jumpList.Items.Add(JumpListItem.CreateWithArguments(
+                    JsonConfigHelper.BuildEditActivationArguments(stableGroupId),
+                    "Edit this Group"));
+                jumpList.Items.Add(JumpListItem.CreateWithArguments(
+                    JsonConfigHelper.BuildLaunchAllArguments(stableGroupId),
+                    "Launch All"));
+                await jumpList.SaveAsync();
             }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Jump list initialization failed: {ex.Message}");
-                System.Diagnostics.Debug.WriteLine($"Stack trace: {ex.StackTrace}");
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Jump list initialization failed: {ex.Message}");
             }
         }
 
-
-
-        private static JumpListItem CreateJumpListItemTask() {
-            try {
-                string[] cmdArgs = Environment.GetCommandLineArgs();
-                System.Diagnostics.Debug.WriteLine($"CreateJumpListItemTask called with args: {string.Join(", ", cmdArgs)}");
-
-                if (cmdArgs.Length > 1) {
-                    string command = cmdArgs[1];
-                    System.Diagnostics.Debug.WriteLine($"Processing command: '{command}'");
-
-                    if (command == "EditGroupWindow") {
-                        int groupId = ExtractIdFromCommandLine(cmdArgs);
-                        SaveGroupIdToFile(groupId.ToString());
-                        var taskItem = JumpListItem.CreateWithArguments("EditGroupWindow --id=" + groupId, "Edit this Group");
-                        System.Diagnostics.Debug.WriteLine($"Created EditGroupWindow jump list item with ID: {groupId}");
-                        return taskItem;
-                    }
-                    else if (command != "LaunchAll") {
-                        // This is a group name like "CH"
-                        try {
-                            int groupId = JsonConfigHelper.FindKeyByGroupName(command);
-                            SaveGroupIdToFile(groupId.ToString());
-
-                            var taskItem = JumpListItem.CreateWithArguments("EditGroupWindow --id=" + groupId, "Edit this Group");
-                            System.Diagnostics.Debug.WriteLine($"Created jump list item for group '{command}' with ID: {groupId}");
-                            return taskItem;
-                        }
-                        catch (Exception ex) {
-                            System.Diagnostics.Debug.WriteLine($"Failed to find group ID for '{command}': {ex.Message}");
-                        }
-                    }
-                }
-
-                // Fallback
-                System.Diagnostics.Debug.WriteLine("Using fallback jump list item");
-                return JumpListItem.CreateWithArguments("EditGroupWindow --id=0", "Edit Group");
-            }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Failed to create edit jump list item: {ex.Message}");
-                return JumpListItem.CreateWithArguments("EditGroupWindow --id=0", "Edit Group");
-            }
+        private static bool HasSilentFlag(string[] args)
+        {
+            return args.Length == 2 && string.Equals(args[1], "--silent", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static JumpListItem CreateLaunchAllJumpListItem() {
-            try {
-                string[] cmdArgs = Environment.GetCommandLineArgs();
-                System.Diagnostics.Debug.WriteLine($"CreateLaunchAllJumpListItem called with args: {string.Join(", ", cmdArgs)}");
-
-                if (cmdArgs.Length > 1) {
-                    string command = cmdArgs[1];
-
-                    if (command == "EditGroupWindow") {
-                        int groupId = ExtractIdFromCommandLine(cmdArgs);
-                        var taskItem = JumpListItem.CreateWithArguments($"LaunchAll --groupId={groupId}", "Launch All");
-                        System.Diagnostics.Debug.WriteLine($"Created LaunchAll item for EditGroupWindow with ID: {groupId}");
-                        return taskItem;
-                    }
-                    else if (command != "LaunchAll") {
-                        // This is a group name like "CH"
-                        string groupName = command;
-                        var taskItem = JumpListItem.CreateWithArguments($"LaunchAll --groupName=\"{groupName}\"", "Launch All");
-                        System.Diagnostics.Debug.WriteLine($"Created LaunchAll item for group: '{groupName}'");
-                        return taskItem;
-                    }
-                }
-
-                // Fallback
-                System.Diagnostics.Debug.WriteLine("Using fallback LaunchAll item");
-                return JumpListItem.CreateWithArguments("LaunchAll", "Launch All");
-            }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Failed to create launch all jump list item: {ex.Message}");
-                return JumpListItem.CreateWithArguments("LaunchAll", "Launch All");
-            }
+        private static void ShowActivationError(string message)
+        {
+            Debug.WriteLine(message);
+            MessageBox(IntPtr.Zero, message, "AppGroup", 0x00000030u);
         }
 
-        private static string ExtractGroupNameFromCommandLine(string[] args) {
-            try {
-                foreach (string arg in args) {
-                    if (arg.StartsWith("--groupName=")) {
-                        return arg.Substring(12).Trim('"');
-                    }
-                    else if (arg.StartsWith("--groupId=")) {
-                        if (int.TryParse(arg.Substring(10), out int groupId)) {
-                            return JsonConfigHelper.FindGroupNameByKey(groupId);
-                        }
-                    }
-                }
-                return string.Empty;
-            }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Error extracting group name: {ex.Message}");
-                return string.Empty;
-            }
-        }
-        private static void SaveGroupIdToFile(string groupId) {
-            try {
-                string filePath = Path.Combine(AppPaths.BaseDataPath, "lastEdit");
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath) ?? "");
-                File.WriteAllText(filePath, groupId);
-            }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Failed to save group ID: {ex.Message}");
-            }
-        }
-        private static int ExtractIdFromCommandLine(string[] args) {
-            try {
-                foreach (string arg in args) {
-                    if (arg.StartsWith("--id=")) {
-                        if (int.TryParse(arg.Substring(5), out int id)) {
-                            return id;
-                        }
-                    }
-                }
-                return JsonConfigHelper.GetNextGroupId();
-            }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Error extracting ID: {ex.Message}");
-                return JsonConfigHelper.GetNextGroupId();
-            }
-        }
-        private static bool HasSilentFlag(string[] args) {
-            try {
-                foreach (string arg in args) {
-                    if (arg.Equals("--silent", StringComparison.OrdinalIgnoreCase)) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Error checking silent flag: {ex.Message}");
-                return false;
-            }
-        }
-
-      
-
-      
-      
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = false)]
+        private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
     }
-
 }

@@ -21,7 +21,6 @@ namespace AppGroup {
         private PopupWindow? popupWindow;
         private EditGroupWindow? editWindow;
 
-        private nint hWnd;
         private bool useFileMode = false;
 
         public App() {
@@ -75,24 +74,22 @@ namespace AppGroup {
                 InitializeSystemTray();
                 await ApplySavedThemeAsync();
                 if (cmdArgs.Length > 1) {
-                    string command = cmdArgs[1];
-
-                    if (command == "EditGroupWindow") {
+                    if (Program.InitialEditId is not null) {
                         ShowEditWindow();
                         HideMainWindow();
                         HidePopupWindow();
                     }
-                    else if (command != "LaunchAll") {
+                    else if (Program.InitialStableGroupId is string groupSelector) {
                         HideMainWindow();
                         HideEditWindow();
 
                         // Wait for window to be fully initialized before showing
                         await Task.Delay(300);
 
-                        // Send group name first, then show
+                        // Send the resolved ID before showing the popup.
                         IntPtr popupHWnd = popupWindow?.GetWindowHandle() ?? IntPtr.Zero;
                         if (popupHWnd != IntPtr.Zero) {
-                            NativeMethods.SendString(popupHWnd, $"{command}|{Program.InitialClickPos.X},{Program.InitialClickPos.Y}");
+                            NativeMethods.SendString(popupHWnd, $"{groupSelector}|{Program.InitialClickPos.X},{Program.InitialClickPos.Y}");
                             NativeMethods.ForceForegroundWindow(popupHWnd);
                         }
                     }
@@ -210,7 +207,7 @@ namespace AppGroup {
                         string[] cmdArgs = Environment.GetCommandLineArgs();
                         if (cmdArgs.Length > 1) {
                             string command = cmdArgs[1];
-                            NativeMethods.SendString(hWnd, command);
+                            if (Program.InitialStableGroupId is string id) NativeMethods.SendString(hWnd, id);
                         }
                         NativeMethods.ShowWindow(hWnd, NativeMethods.SW_SHOW);
 
@@ -242,7 +239,7 @@ namespace AppGroup {
 
 
 
-                editWindow = new EditGroupWindow(-1);
+                editWindow = new EditGroupWindow(Program.InitialEditId);
                 editWindow.InitializeComponent();
 
                 // Create MainWindow
@@ -266,9 +263,10 @@ namespace AppGroup {
                         string lastGroup = File.Exists(lastOpenPath)
                             ? File.ReadAllText(lastOpenPath).Trim() : "";
 
-                        if (!string.IsNullOrEmpty(lastGroup)) {
+                        if (Program.InitialStableGroupId is null && AppGroupConfigSchema.ValidId(lastGroup)) {
                             popupWindow.DispatcherQueue.TryEnqueue(async () => {
-                                popupWindow._groupFilter = lastGroup;  // make _groupFilter internal
+                                if (popupWindow._groupFilter != "Popup Window") return;
+                                popupWindow._groupFilter = lastGroup;
                                 await popupWindow.PreloadLastGroupAsync();
                             });
                         }
@@ -495,7 +493,7 @@ namespace AppGroup {
             ApplyThemeToWindow(editWindow, theme);
         }
 
-        private void ApplyThemeToWindow(Window window, ElementTheme theme) {
+        private void ApplyThemeToWindow(Window? window, ElementTheme theme) {
             if (window == null) return;
 
             if (window.Content is FrameworkElement root) {

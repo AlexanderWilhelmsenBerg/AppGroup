@@ -13,7 +13,7 @@ namespace AppGroup {
             get {
                 string path;
                 if (UsePortableMode) {
-                    string exeDir = Path.GetDirectoryName(Environment.ProcessPath);
+                    string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
                     path = Path.Combine(exeDir, "config");
                 }
                 else {

@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace AppGroup {
     public sealed partial class SettingsDialog : ContentDialog {
-        private SettingsHelper.AppSettings _settings;
+        private SettingsHelper.AppSettings _settings = new();
         private readonly DispatcherQueue _dispatcherQueue;
         private bool _isLoading = true;
         private bool _isCheckingForUpdates = false;
@@ -240,7 +240,7 @@ namespace AppGroup {
             if (_isLoading) return;
             try {
                 var selected = (PopupThemeComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
-                UpdateAccentBackgroundState(selected);
+                UpdateAccentBackgroundState(selected ?? "WindowsMode");
                 await SaveSettingsAsync();
             }
             catch (Exception ex) {
